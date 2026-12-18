@@ -69,16 +69,19 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: MinIO (binario oficial)
+      - name: MinIO (binario oficial; si no se puede descargar, se compila desde el código fuente)
         run: |
           ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
-          curl -sfL -o minio "https://dl.min.io/server/minio/release/linux-${ARCH}/minio"
-          chmod +x minio
-          MINIO_ROOT_USER=voist MINIO_ROOT_PASSWORD=voist-secret nohup ./minio server /tmp/minio-data > minio.log 2>&1 &
-          curl --retry 30 --retry-connrefused --retry-delay 2 -sf http://localhost:9000/minio/health/ready
-      - name: Informativo - la imagen de docker-compose se puede descargar
-        continue-on-error: true
-        run: docker pull quay.io/minio/minio && docker pull quay.io/minio/mc
+          CODE=$(curl -sL -o minio -w '%{http_code}' "https://dl.min.io/server/minio/release/linux-${ARCH}/minio" || true)
+          echo "descarga dl.min.io: HTTP $CODE"
+          if [ "$CODE" = "200" ] && [ -s minio ]; then
+            chmod +x minio; MINIO=./minio
+          else
+            go install github.com/minio/minio@latest
+            MINIO="$(go env GOPATH)/bin/minio"
+          fi
+          MINIO_ROOT_USER=voist MINIO_ROOT_PASSWORD=voist-secret nohup "$MINIO" server /tmp/minio-data > minio.log 2>&1 &
+          curl --retry 40 --retry-connrefused --retry-delay 2 -sf http://localhost:9000/minio/health/ready || { cat minio.log; exit 1; }
       - name: Compilar el worker
         working-directory: workers/audio
         run: npm ci && npm run build
