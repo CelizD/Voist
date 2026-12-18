@@ -8,13 +8,13 @@ services:
     image: redis:7
     ports: ["6379:6379"]
   minio:
-    image: minio/minio
+    image: quay.io/minio/minio
     command: server /data --console-address ":9001"
     environment: { MINIO_ROOT_USER: voist, MINIO_ROOT_PASSWORD: voist-secret }
     ports: ["9000:9000", "9001:9001"]
     volumes: [miniodata:/data]
   minio-init:
-    image: minio/mc
+    image: quay.io/minio/mc
     depends_on: [minio]
     entrypoint: >
       /bin/sh -c "until mc alias set local http://minio:9000 voist voist-secret; do sleep 1; done;

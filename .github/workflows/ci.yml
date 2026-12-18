@@ -72,7 +72,7 @@ jobs:
       - name: MinIO
         run: |
           docker run -d --name minio -p 9000:9000 -e MINIO_ROOT_USER=voist -e MINIO_ROOT_PASSWORD=voist-secret \
-            minio/minio server /data
+            quay.io/minio/minio server /data
           curl --retry 30 --retry-connrefused --retry-delay 2 -sf http://localhost:9000/minio/health/ready
       - name: Compilar el worker
         working-directory: workers/audio
