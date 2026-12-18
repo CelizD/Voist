@@ -1,0 +1,93 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role { USER MODERATOR ADMIN SUPERADMIN }
+enum Audience { PUBLIC FOLLOWERS CLOSE_CIRCLE PRIVATE }
+enum ListenMode { UNLIMITED ONE_LISTEN }
+enum ProcessingStatus { UPLOADING PROCESSING READY FAILED }
+enum ListenSessionStatus { ACTIVE CONSUMED EXPIRED }
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  username      String   @unique
+  passwordHash  String?
+  displayName   String?
+  bio           String?
+  isPrivate     Boolean  @default(false)
+  role          Role     @default(USER)
+  emailVerified Boolean  @default(false)
+  createdAt     DateTime @default(now())
+  deletedAt     DateTime?
+
+  posts          Post[]
+  following      Follow[] @relation("follower")
+  followers      Follow[] @relation("following")
+  listenSessions ListenSession[]
+  refreshTokens  RefreshToken[]
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  userId    String
+  tokenHash String   @unique
+  deviceId  String?
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model Follow {
+  followerId  String
+  followingId String
+  status      String   @default("ACCEPTED") // PENDING para perfiles privados
+  createdAt   DateTime @default(now())
+  follower    User     @relation("follower", fields: [followerId], references: [id], onDelete: Cascade)
+  following   User     @relation("following", fields: [followingId], references: [id], onDelete: Cascade)
+
+  @@id([followerId, followingId])
+}
+
+model Post {
+  id          String           @id @default(uuid())
+  authorId    String
+  title       String?
+  description String?
+  audioKey    String?          // clave S3 privada, nunca expuesta al cliente
+  durationMs  Int?
+  waveform    Json?
+  audience    Audience         @default(PUBLIC)
+  listenMode  ListenMode       @default(UNLIMITED)
+  status      ProcessingStatus @default(UPLOADING)
+  pinned      Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  deletedAt   DateTime?
+  author      User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  listenSessions ListenSession[]
+
+  @@index([authorId, createdAt])
+}
+
+// OneListen: el servidor es la fuente de verdad. Un usuario solo puede consumir una vez por post.
+model ListenSession {
+  id         String              @id @default(uuid())
+  postId     String
+  userId     String
+  status     ListenSessionStatus @default(ACTIVE)
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime            @default(now())
+  post       Post                @relation(fields: [postId], references: [id], onDelete: Cascade)
+  user       User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, userId])
+}
