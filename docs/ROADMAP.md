@@ -15,11 +15,11 @@
 - [x] F02.01 Registro por correo · F02.02 login/logout · F02.03 verificación de correo
 - [x] F02.04 Recuperación de contraseña
 - [x] F02.05 Access token (15 min) + refresh token con rotación y detección de reutilización
-- [ ] F02.06 Google y Apple
+- [x] F02.06 Google y Apple: `POST /v1/auth/google|apple` con `idToken` (firma/emisor/audiencia/exp verificados con JWKS). Requiere `GOOGLE_CLIENT_IDS` / `APPLE_CLIENT_IDS`; sin ellos responde 501. Vincula por correo solo si el proveedor lo verificó
 - [x] F02.07 Listado de sesiones y cierre global · F02.08 Aceptación de términos
 - [x] F02.09 Eliminación de cuenta (borrado lógico)
 - [x] F02.10 Límite de intentos (throttler) · F02.11 Roles con jerarquía
-- [ ] Pendiente: proveedor real de correo (hoy `MailService` solo registra en el log), pantallas de auth en Flutter, pruebas e2e contra PostgreSQL.
+- [x] Correo real con Resend (`RESEND_API_KEY`, `MAIL_FROM`); sin clave solo registra en el log. Pendiente: página/deep link que abra `/verify-email?token=` y `/reset-password?token=`.
 
 ## F03 Perfiles y red social (API)
 - [x] F03.01 Perfil y edición · F03.02 username único · F03.04 bio de texto

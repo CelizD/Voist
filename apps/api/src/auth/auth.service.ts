@@ -2,12 +2,13 @@ import {
   ConflictException, Injectable, UnauthorizedException, BadRequestException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
-import { Role, TokenType, User } from '@prisma/client';
+import { AuthProvider, Role, TokenType, User } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { MailService } from '../mail/mail.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
+import { OidcClaims } from './oidc.verifier';
 
 const REFRESH_TTL_MS = 30 * 24 * 3600 * 1000;
 const VERIFY_TTL_MS = 24 * 3600 * 1000;
@@ -99,6 +100,61 @@ export class AuthService {
     });
   }
 
+  /**
+   * Inicio de sesión con Google/Apple a partir de un id_token ya verificado.
+   * - Identidad conocida: inicia sesión.
+   * - Correo ya registrado: solo se vincula si el proveedor lo marca como verificado. Si esa cuenta local
+   *   nunca verificó su correo, se anula su contraseña y se cierran sus sesiones (evita que quien registró
+   *   ese correo antes que su dueño conserve acceso).
+   * - Cuenta nueva: exige aceptar términos.
+   */
+  async socialLogin(provider: AuthProvider, claims: OidcClaims, opts: { acceptTerms?: boolean; deviceId?: string }) {
+    const known = await this.prisma.authIdentity.findUnique({
+      where: { provider_providerUserId: { provider, providerUserId: claims.sub } },
+      include: { user: true },
+    });
+    if (known) {
+      if (known.user.deletedAt) throw new UnauthorizedException('Cuenta eliminada');
+      return this.issueTokens(known.user, opts.deviceId);
+    }
+    if (!claims.email) throw new BadRequestException('El proveedor no entregó un correo');
+
+    const existing = await this.prisma.user.findFirst({ where: { email: claims.email, deletedAt: null } });
+    if (existing) {
+      if (!claims.emailVerified) throw new ConflictException('El correo del proveedor no está verificado');
+      if (!existing.emailVerified) {
+        await this.prisma.user.update({ where: { id: existing.id }, data: { emailVerified: true, passwordHash: null } });
+        await this.logoutAll(existing.id);
+      }
+      await this.prisma.authIdentity.create({
+        data: { userId: existing.id, provider, providerUserId: claims.sub, email: claims.email },
+      });
+      return this.issueTokens({ ...existing, emailVerified: true }, opts.deviceId);
+    }
+
+    if (!opts.acceptTerms) throw new BadRequestException('TERMS_REQUIRED');
+    const user = await this.prisma.user.create({
+      data: {
+        email: claims.email,
+        username: await this.freeUsername(claims.email),
+        emailVerified: claims.emailVerified,
+        termsAcceptedAt: new Date(),
+        identities: { create: { provider, providerUserId: claims.sub, email: claims.email } },
+      },
+    });
+    return this.issueTokens(user, opts.deviceId);
+  }
+
+  private async freeUsername(email: string) {
+    const base = (email.split('@')[0].toLowerCase().replace(/[^a-z0-9_]/g, '') || 'voist').slice(0, 14).padEnd(3, '0');
+    for (let i = 0; i < 10; i++) {
+      const candidate = i === 0 ? base : `${base}${Math.floor(1000 + Math.random() * 9000)}`;
+      const taken = await this.prisma.user.findFirst({ where: { username: candidate }, select: { id: true } });
+      if (!taken) return candidate;
+    }
+    return `${base}${randomBytes(3).toString('hex')}`.slice(0, 20);
+  }
+
   async verifyEmail(token: string) {
     const rec = await this.consumeToken(token, TokenType.EMAIL_VERIFY);
     await this.prisma.user.update({ where: { id: rec.userId }, data: { emailVerified: true } });
@@ -109,7 +165,7 @@ export class AuthService {
     // Respuesta idéntica exista o no la cuenta, para no filtrar usuarios.
     if (!user) return;
     const token = await this.createToken(user.id, TokenType.PASSWORD_RESET, RESET_TTL_MS);
-    await this.mail.send(user.email, 'Recupera tu contraseña de Voist', `Token: ${token}`);
+    await this.mail.sendPasswordReset(user.email, token);
   }
 
   async resetPassword(token: string, newPassword: string) {
@@ -129,7 +185,7 @@ export class AuthService {
 
   private async sendVerification(user: User) {
     const token = await this.createToken(user.id, TokenType.EMAIL_VERIFY, VERIFY_TTL_MS);
-    await this.mail.send(user.email, 'Verifica tu correo en Voist', `Token: ${token}`);
+    await this.mail.sendVerification(user.email, token);
   }
 
   private async createToken(userId: string, type: TokenType, ttlMs: number) {

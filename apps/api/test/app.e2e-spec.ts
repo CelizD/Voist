@@ -1,6 +1,7 @@
 import { INestApplication, ValidationPipe, VersioningType } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
 import { PrismaClient } from '@prisma/client';
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import request from 'supertest';
 
 process.env.JWT_SECRET = 'e2e-secret';
@@ -10,6 +11,8 @@ process.env.DATABASE_URL ??= 'postgresql://voist:voist@localhost:5432/voist';
 // Importar después de fijar el entorno.
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { AppModule } = require('../src/app.module');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { OIDC_VERIFIERS, OidcVerifier } = require('../src/auth/oidc.verifier');
 
 describe('Voist API (e2e, PostgreSQL real)', () => {
   let app: INestApplication;
@@ -17,6 +20,7 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
   const api = () => request(app.getHttpServer());
   const tokens: Record<string, string> = {};
   const ids: Record<string, string> = {};
+  let signGoogle: (claims: Record<string, unknown>, sub?: string, aud?: string) => Promise<string>;
 
   const register = async (name: string) => {
     const res = await api().post('/v1/auth/register')
@@ -40,7 +44,17 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
 
   beforeAll(async () => {
     await db.$executeRawUnsafe('TRUNCATE "User" CASCADE');
-    const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    // Google configurado con una clave local; Apple sin configurar (debe responder 501).
+    const keys = await generateKeyPair('RS256');
+    const jwk = { ...(await exportJWK(keys.publicKey)), kid: 'k1', alg: 'RS256', use: 'sig' };
+    const google = new OidcVerifier({
+      issuers: ['https://accounts.google.com'], audiences: ['google-client'], getKey: createLocalJWKSet({ keys: [jwk] }),
+    });
+    signGoogle = (claims, sub = 'g-1', aud = 'google-client') =>
+      new SignJWT(claims).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer('https://accounts.google.com')
+        .setAudience(aud).setSubject(sub).setIssuedAt().setExpirationTime('5m').sign(keys.privateKey);
+    const mod = await Test.createTestingModule({ imports: [AppModule] })
+      .overrideProvider(OIDC_VERIFIERS).useValue({ GOOGLE: google }).compile();
     app = mod.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
     app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
@@ -66,6 +80,45 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       await api().post('/v1/auth/login').send({ identifier: 'ana', password: 'mala' }).expect(401);
       await api().get('/v1/auth/me').expect(401);
       await api().get('/v1/auth/me').set(auth('ana')).expect(200);
+    });
+  });
+
+  describe('login con Google/Apple', () => {
+    const idp = (idToken: string, extra: Record<string, unknown> = {}) =>
+      api().post('/v1/auth/google').send({ idToken, ...extra });
+
+    it('cuenta nueva: exige aceptar términos; luego entra y verifica el correo', async () => {
+      const tok = await signGoogle({ email: 'Nuevo.Usuario@gmail.com', email_verified: true }, 'g-nuevo');
+      const denied = await idp(tok).expect(400);
+      expect(denied.body.message).toBe('TERMS_REQUIRED');
+      const ok = await idp(tok, { acceptTerms: true }).expect(200);
+      expect(ok.body.user).toMatchObject({ username: 'nuevousuario', emailVerified: true, role: 'USER' });
+      const again = await idp(tok).expect(200); // ya conocida: no pide términos de nuevo
+      expect(again.body.user.id).toBe(ok.body.user.id);
+      await api().get('/v1/auth/me').set({ Authorization: `Bearer ${ok.body.accessToken}` }).expect(200);
+    });
+
+    it('rechaza tokens inválidos (audiencia ajena, basura) y proveedores sin configurar', async () => {
+      await idp(await signGoogle({ email: 'x@y.com', email_verified: true }, 'g-x', 'otra-app'), { acceptTerms: true }).expect(401);
+      await idp('esto.no.es.un.token.valido').expect(401);
+      await api().post('/v1/auth/apple').send({ idToken: 'x'.repeat(30) }).expect(501);
+    });
+
+    it('correo no verificado por el proveedor no se vincula a una cuenta existente', async () => {
+      await api().post('/v1/auth/register')
+        .send({ email: 'dueno@test.com', username: 'dueno', password: 'secreto123', acceptTerms: true }).expect(201);
+      await idp(await signGoogle({ email: 'dueno@test.com', email_verified: false }, 'g-malo')).expect(409);
+    });
+
+    it('vincular a una cuenta local SIN verificar anula su contraseña y cierra sus sesiones (anti-secuestro)', async () => {
+      const attacker = await api().post('/v1/auth/register')
+        .send({ email: 'victima@test.com', username: 'atacante', password: 'claveDelAtacante', acceptTerms: true }).expect(201);
+      const owner = await idp(await signGoogle({ email: 'victima@test.com', email_verified: true }, 'g-victima')).expect(200);
+      expect(owner.body.user.id).toBe(attacker.body.user.id); // misma cuenta, ahora vinculada
+      await api().post('/v1/auth/login').send({ identifier: 'victima@test.com', password: 'claveDelAtacante' }).expect(401);
+      // La sesión del dueño funciona; el refresh token del atacante ya estaba revocado.
+      await api().post('/v1/auth/refresh').send({ refreshToken: owner.body.refreshToken }).expect(200);
+      await api().post('/v1/auth/refresh').send({ refreshToken: attacker.body.refreshToken }).expect(401);
     });
   });
 

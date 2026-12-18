@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { JwtAuthGuard, OptionalJwtGuard, RolesGuard } from './auth.guard';
 import { AuthService } from './auth.service';
+import { OIDC_VERIFIERS, buildVerifiersFromEnv } from './oidc.verifier';
 
 @Module({
   imports: [
@@ -18,7 +19,7 @@ import { AuthService } from './auth.service';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtAuthGuard, OptionalJwtGuard, RolesGuard],
+  providers: [{ provide: OIDC_VERIFIERS, useFactory: buildVerifiersFromEnv }, AuthService, JwtAuthGuard, OptionalJwtGuard, RolesGuard],
   exports: [AuthService, JwtAuthGuard, OptionalJwtGuard, RolesGuard],
 })
 export class AuthModule {}

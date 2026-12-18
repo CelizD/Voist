@@ -1,10 +1,13 @@
-import { Body, Controller, Delete, Get, HttpCode, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, NotImplementedException, Post, Req, UnauthorizedException, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
+import { Inject } from '@nestjs/common';
+import { AuthProvider } from '@prisma/client';
 import { AuthService } from './auth.service';
+import { OIDC_VERIFIERS, OidcVerifier } from './oidc.verifier';
 import { JwtAuthGuard } from './auth.guard';
 import {
-  ForgotPasswordDto, LoginDto, RefreshDto, RegisterDto, ResetPasswordDto, TokenDto,
+  ForgotPasswordDto, LoginDto, RefreshDto, RegisterDto, ResetPasswordDto, SocialLoginDto, TokenDto,
 } from './dto/auth.dto';
 
 // F02.10: límite estricto de intentos por IP en los endpoints sensibles.
@@ -13,7 +16,29 @@ const STRICT = { default: { limit: 10, ttl: 60_000 } };
 @ApiTags('auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    @Inject(OIDC_VERIFIERS) private readonly verifiers: Partial<Record<AuthProvider, OidcVerifier>>,
+  ) {}
+
+  private async social(provider: AuthProvider, dto: SocialLoginDto) {
+    const verifier = this.verifiers[provider];
+    if (!verifier) throw new NotImplementedException(`Inicio de sesión con ${provider} no configurado`);
+    let claims;
+    try {
+      claims = await verifier.verify(dto.idToken);
+    } catch {
+      throw new UnauthorizedException('Token del proveedor inválido');
+    }
+    return this.auth.socialLogin(provider, claims, dto);
+  }
+
+  @Post('google') @HttpCode(200) @Throttle(STRICT)
+  google(@Body() dto: SocialLoginDto) { return this.social('GOOGLE', dto); }
+
+  @Post('apple') @HttpCode(200) @Throttle(STRICT)
+  apple(@Body() dto: SocialLoginDto) { return this.social('APPLE', dto); }
+
 
   @Post('register') @Throttle(STRICT)
   register(@Body() dto: RegisterDto) { return this.auth.register(dto); }

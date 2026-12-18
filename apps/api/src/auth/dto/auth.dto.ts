@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { Equals, IsEmail, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
+import { Equals, IsBoolean, IsEmail, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
 
 export class RegisterDto {
   @ApiProperty() @IsEmail() email!: string;
@@ -30,4 +30,12 @@ export class ForgotPasswordDto {
 
 export class ResetPasswordDto extends TokenDto {
   @ApiProperty() @IsString() @MinLength(8) newPassword!: string;
+}
+
+export class SocialLoginDto {
+  @ApiProperty({ description: 'id_token OIDC entregado por Google o Apple en el dispositivo' })
+  @IsString() @Length(20, 4096) idToken!: string;
+  @ApiProperty({ required: false, description: 'Obligatorio solo al crear una cuenta nueva' })
+  @IsOptional() @IsBoolean() acceptTerms?: boolean;
+  @ApiProperty({ required: false }) @IsOptional() @IsString() deviceId?: string;
 }

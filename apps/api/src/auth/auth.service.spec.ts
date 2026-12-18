@@ -17,7 +17,7 @@ function setup() {
     },
     verificationToken: { create: jest.fn(), findUnique: jest.fn(), update: jest.fn() },
   };
-  const mail: any = { send: jest.fn() };
+  const mail: any = { sendVerification: jest.fn(), sendPasswordReset: jest.fn() };
   const jwt = new JwtService({ secret: 'test' });
   return { prisma, mail, svc: new AuthService(prisma, jwt, mail) };
 }
@@ -32,7 +32,7 @@ describe('AuthService', () => {
     expect(data.email).toBe('a@b.com');
     expect(data.passwordHash).not.toBe('secreto123');
     expect(data.termsAcceptedAt).toBeInstanceOf(Date);
-    expect(mail.send).toHaveBeenCalled();
+    expect(mail.sendVerification).toHaveBeenCalled();
     expect(res.accessToken && res.refreshToken).toBeTruthy();
   });
 
@@ -90,6 +90,6 @@ describe('AuthService', () => {
     const { prisma, mail, svc } = setup();
     prisma.user.findFirst.mockResolvedValue(null);
     await expect(svc.forgotPassword('no@existe.com')).resolves.toBeUndefined();
-    expect(mail.send).not.toHaveBeenCalled();
+    expect(mail.sendPasswordReset).not.toHaveBeenCalled();
   });
 });
