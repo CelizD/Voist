@@ -2,8 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/api_client.dart';
-import '../../../shared/waveform_view.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../playback/presentation/post_player.dart';
 import '../../posts/domain/post.dart';
 import '../data/profile_repository_impl.dart';
 import '../domain/profile.dart';
@@ -365,7 +365,7 @@ class PostTile extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            WaveformView(values: post.waveform, height: 40),
+            PostPlayer(post: post),
             const SizedBox(height: 4),
             Text(
               [

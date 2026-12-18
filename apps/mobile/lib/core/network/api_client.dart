@@ -38,10 +38,13 @@ ApiException toApiException(Object error) {
       msg = m is List ? m.join('\n') : m?.toString();
     }
     final status = error.response?.statusCode;
+    // Los errores de reproducción traen un `code` estable; el resto usa el mensaje como código.
+    final serverCode =
+        data is Map && data['code'] is String ? data['code'] as String : null;
     return ApiException(
       msg ?? 'Error inesperado${status == null ? '' : ' ($status)'}',
       status: status,
-      code: msg,
+      code: serverCode ?? msg,
     );
   }
   return ApiException(error.toString());
