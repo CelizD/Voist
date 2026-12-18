@@ -20,9 +20,9 @@ npx prisma migrate dev && npm run start:dev
 ```
 
 ## App móvil
-Requiere Flutter estable. Como el scaffold se escribió sin SDK, genera las carpetas nativas una vez:
+Requiere Flutter estable.
 ```bash
-cd apps/mobile && flutter create . --org app.voist --platforms android,ios && flutter pub get && flutter run
+cd apps/mobile && flutter pub get && flutter run
 ```
 
 ## Estado

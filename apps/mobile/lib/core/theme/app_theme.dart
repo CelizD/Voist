@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Colores base tomados del Plan Maestro (violeta Voist sobre fondo oscuro).
 class AppTheme {
