@@ -53,8 +53,16 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 ## CI
 `api`: PostgreSQL real, `migrate deploy`, comprobación de que las migraciones coinciden con `schema.prisma`, unit + e2e. `audio-worker`: FFmpeg real. `mobile`: format, analyze, test.
 
+## Cliente Flutter (apps/mobile)
+- [x] Auth: login, registro (términos), sesión en Keychain/Keystore, refresh automático de una sola ejecución, redirección por sesión
+- [x] Perfil propio y ajeno: seguir/solicitar, editar, publicaciones paginadas con onda
+- [x] Grabadora (F04.01–.05, .07, .15 parcial): permiso, onda en vivo, pausa/reanudar, límite de 5 min, vista previa, repetir
+- [x] Publicar (F05): título, descripción, categoría, audiencia, OneListen; subida con progreso, sondeo del procesamiento, reintento sin volver a subir
+- [ ] Pendiente en el cliente: recorte de audio (F04.06), borradores locales con Drift (F04.08), botones de Google/Apple (requieren SDK nativo y tus credenciales), feed (F07), reproductor (F06)
+- Android: minSdk 24; `http://10.0.2.2` solo en debug (cleartext). iOS: `NSMicrophoneUsageDescription`. **No se ha compilado un APK/IPA ni probado en un dispositivo** (el CI hace format/analyze/test).
+
 ## Siguiente
-F06 Reproducción y OneListen (URLs temporales, sesiones de escucha), o cliente Flutter.
+F06 Reproducción y OneListen (URLs temporales, sesiones de escucha).
 
 ## Decisiones abiertas del plan
 - Elegir nicho y región de lanzamiento antes de terminar la Fase 2.

@@ -1,0 +1,383 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/network/api_client.dart';
+import '../../../shared/waveform_view.dart';
+import '../../auth/presentation/auth_controller.dart';
+import '../../posts/domain/post.dart';
+import '../data/profile_repository_impl.dart';
+import '../domain/profile.dart';
+import 'profile_providers.dart';
+
+/// Perfil propio (pestaña) o ajeno (`/u/:username`).
+class ProfileScreen extends ConsumerWidget {
+  const ProfileScreen({super.key, this.username});
+
+  /// `null` = el usuario de la sesión.
+  final String? username;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final name =
+        username ?? ref.watch(authControllerProvider).valueOrNull?.username;
+    if (name == null) {
+      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    }
+    final profile = ref.watch(profileProvider(name));
+    return Scaffold(
+      appBar: AppBar(
+        title: Text('@$name'),
+        actions: [
+          if (username == null)
+            IconButton(
+              key: const Key('logout'),
+              tooltip: 'Cerrar sesión',
+              onPressed: () =>
+                  ref.read(authControllerProvider.notifier).logout(),
+              icon: const Icon(Icons.logout),
+            ),
+        ],
+      ),
+      body: profile.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (e, _) => Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(e is ApiException && e.status == 404
+                  ? 'Usuario no encontrado'
+                  : '$e'),
+              TextButton(
+                onPressed: () => ref.invalidate(profileProvider(name)),
+                child: const Text('Reintentar'),
+              ),
+            ],
+          ),
+        ),
+        data: (p) => RefreshIndicator(
+          onRefresh: () async {
+            ref.invalidate(profileProvider(name));
+            ref.invalidate(userPostsProvider(name));
+          },
+          child: ListView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            padding: const EdgeInsets.all(16),
+            children: [
+              _Header(profile: p),
+              const SizedBox(height: 16),
+              _Posts(username: name),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _Header extends ConsumerWidget {
+  const _Header({required this.profile});
+
+  final Profile profile;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            CircleAvatar(
+              radius: 32,
+              child: Text(profile.name.characters.first.toUpperCase(),
+                  style: theme.textTheme.headlineSmall),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(profile.name,
+                      key: const Key('profile-name'),
+                      style: theme.textTheme.titleLarge),
+                  Text(
+                      '@${profile.username}${profile.isPrivate ? ' · privado' : ''}'),
+                ],
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Text('${profile.followersCount} seguidores',
+                key: const Key('followers')),
+            const SizedBox(width: 16),
+            Text('${profile.followingCount} seguidos',
+                key: const Key('following')),
+          ],
+        ),
+        if (profile.bio != null && profile.bio!.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          Text(profile.bio!),
+        ],
+        const SizedBox(height: 12),
+        if (profile.isSelf)
+          OutlinedButton(
+            key: const Key('edit-profile'),
+            onPressed: () => _edit(context, ref),
+            child: const Text('Editar perfil'),
+          )
+        else
+          _FollowButton(profile: profile),
+      ],
+    );
+  }
+
+  Future<void> _edit(BuildContext context, WidgetRef ref) async {
+    final result = await showDialog<_ProfileEdit>(
+      context: context,
+      builder: (_) => _EditProfileDialog(profile: profile),
+    );
+    if (result == null) {
+      return;
+    }
+    try {
+      await ref.read(profileRepositoryProvider).updateMe(
+            displayName: result.displayName,
+            bio: result.bio,
+            isPrivate: result.isPrivate,
+          );
+      ref.invalidate(profileProvider(profile.username));
+    } on ApiException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    }
+  }
+}
+
+class _ProfileEdit {
+  const _ProfileEdit(this.displayName, this.bio, this.isPrivate);
+
+  final String displayName;
+  final String bio;
+  final bool isPrivate;
+}
+
+/// El diálogo es dueño de sus controladores y los libera con su propio ciclo de vida
+/// (no al cerrarse la ruta, cuando la animación de salida aún los usa).
+class _EditProfileDialog extends StatefulWidget {
+  const _EditProfileDialog({required this.profile});
+
+  final Profile profile;
+
+  @override
+  State<_EditProfileDialog> createState() => _EditProfileDialogState();
+}
+
+class _EditProfileDialogState extends State<_EditProfileDialog> {
+  late final TextEditingController _name =
+      TextEditingController(text: widget.profile.displayName ?? '');
+  late final TextEditingController _bio =
+      TextEditingController(text: widget.profile.bio ?? '');
+  late bool _isPrivate = widget.profile.isPrivate;
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _bio.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Editar perfil'),
+      content: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          TextField(
+            key: const Key('edit-name'),
+            controller: _name,
+            maxLength: 50,
+            decoration: const InputDecoration(labelText: 'Nombre'),
+          ),
+          TextField(
+            key: const Key('edit-bio'),
+            controller: _bio,
+            maxLength: 300,
+            maxLines: 3,
+            decoration: const InputDecoration(labelText: 'Biografía'),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _isPrivate,
+            onChanged: (v) => setState(() => _isPrivate = v),
+            title: const Text('Cuenta privada'),
+          ),
+        ],
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancelar'),
+        ),
+        FilledButton(
+          key: const Key('edit-save'),
+          onPressed: () => Navigator.pop(
+            context,
+            _ProfileEdit(_name.text, _bio.text, _isPrivate),
+          ),
+          child: const Text('Guardar'),
+        ),
+      ],
+    );
+  }
+}
+
+class _FollowButton extends ConsumerStatefulWidget {
+  const _FollowButton({required this.profile});
+
+  final Profile profile;
+
+  @override
+  ConsumerState<_FollowButton> createState() => _FollowButtonState();
+}
+
+class _FollowButtonState extends ConsumerState<_FollowButton> {
+  bool _busy = false;
+
+  Future<void> _toggle() async {
+    final p = widget.profile;
+    setState(() => _busy = true);
+    try {
+      final repo = ref.read(profileRepositoryProvider);
+      if (p.following || p.requested) {
+        await repo.unfollow(p.username);
+      } else {
+        await repo.follow(p.username);
+      }
+      ref.invalidate(profileProvider(p.username));
+      ref.invalidate(userPostsProvider(p.username));
+    } on ApiException catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = widget.profile;
+    final label =
+        p.following ? 'Siguiendo' : (p.requested ? 'Solicitado' : 'Seguir');
+    final child = _busy ? const Text('…') : Text(label);
+    return SizedBox(
+      width: double.infinity,
+      child: (p.following || p.requested)
+          ? OutlinedButton(
+              key: const Key('follow'),
+              onPressed: _busy ? null : _toggle,
+              child: child)
+          : FilledButton(
+              key: const Key('follow'),
+              onPressed: _busy ? null : _toggle,
+              child: child),
+    );
+  }
+}
+
+class _Posts extends ConsumerWidget {
+  const _Posts({required this.username});
+
+  final String username;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final posts = ref.watch(userPostsProvider(username));
+    return posts.when(
+      loading: () => const Padding(
+          padding: EdgeInsets.all(24),
+          child: Center(child: CircularProgressIndicator())),
+      error: (e, _) => Text('$e'),
+      data: (page) {
+        if (page.items.isEmpty) {
+          return const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(
+                child:
+                    Text('Todavía no hay publicaciones', key: Key('no-posts'))),
+          );
+        }
+        return Column(
+          children: [
+            for (final p in page.items) PostTile(post: p),
+            if (page.nextCursor != null)
+              TextButton(
+                key: const Key('load-more'),
+                onPressed: () =>
+                    ref.read(userPostsProvider(username).notifier).loadMore(),
+                child: const Text('Cargar más'),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class PostTile extends StatelessWidget {
+  const PostTile({super.key, required this.post});
+
+  final Post post;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                if (post.pinned)
+                  const Padding(
+                      padding: EdgeInsets.only(right: 6),
+                      child: Icon(Icons.push_pin, size: 16)),
+                Expanded(
+                  child: Text(
+                    (post.title?.isNotEmpty ?? false)
+                        ? post.title!
+                        : 'Sin título',
+                    style: theme.textTheme.titleMedium,
+                  ),
+                ),
+                Text(formatDuration(post.duration)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            WaveformView(values: post.waveform, height: 40),
+            const SizedBox(height: 4),
+            Text(
+              [
+                if (post.oneListen) 'OneListen',
+                audienceLabels[post.audience] ?? post.audience,
+                if (post.category != null) post.category!,
+              ].join(' · '),
+              style: theme.textTheme.bodySmall,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

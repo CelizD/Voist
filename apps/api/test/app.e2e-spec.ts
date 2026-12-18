@@ -79,7 +79,8 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
     it('rechaza credenciales inválidas y rutas sin token', async () => {
       await api().post('/v1/auth/login').send({ identifier: 'ana', password: 'mala' }).expect(401);
       await api().get('/v1/auth/me').expect(401);
-      await api().get('/v1/auth/me').set(auth('ana')).expect(200);
+      const me = await api().get('/v1/auth/me').set(auth('ana')).expect(200);
+      expect(me.body).toMatchObject({ id: ids.ana, username: 'ana', role: 'USER' });
     });
   });
 

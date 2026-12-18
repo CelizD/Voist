@@ -1,0 +1,110 @@
+class Post {
+  const Post({
+    required this.id,
+    required this.authorUsername,
+    required this.title,
+    required this.description,
+    required this.category,
+    required this.hashtags,
+    required this.audience,
+    required this.listenMode,
+    required this.durationMs,
+    required this.waveform,
+    required this.pinned,
+    required this.plays,
+    required this.likes,
+    required this.replies,
+  });
+
+  factory Post.fromJson(Map<String, dynamic> j) {
+    final counts = (j['counts'] as Map?)?.cast<String, dynamic>() ?? const {};
+    return Post(
+      id: j['id'] as String,
+      authorUsername: (j['author'] as Map)['username'] as String,
+      title: j['title'] as String?,
+      description: j['description'] as String?,
+      category: j['category'] as String?,
+      hashtags: ((j['hashtags'] as List?) ?? const []).cast<String>(),
+      audience: j['audience'] as String? ?? 'PUBLIC',
+      listenMode: j['listenMode'] as String? ?? 'UNLIMITED',
+      durationMs: j['durationMs'] as int? ?? 0,
+      waveform: ((j['waveform'] as List?) ?? const [])
+          .map((e) => (e as num).toInt())
+          .toList(),
+      pinned: j['pinned'] as bool? ?? false,
+      plays: counts['plays'] as int? ?? 0,
+      likes: counts['likes'] as int? ?? 0,
+      replies: counts['replies'] as int? ?? 0,
+    );
+  }
+
+  final String id;
+  final String authorUsername;
+  final String? title;
+  final String? description;
+  final String? category;
+  final List<String> hashtags;
+  final String audience;
+  final String listenMode;
+  final int durationMs;
+  final List<int> waveform;
+  final bool pinned;
+  final int plays;
+  final int likes;
+  final int replies;
+
+  bool get oneListen => listenMode == 'ONE_LISTEN';
+  Duration get duration => Duration(milliseconds: durationMs);
+}
+
+class PostPage {
+  const PostPage(this.items, this.nextCursor);
+
+  factory PostPage.fromJson(Map<String, dynamic> j) => PostPage(
+        (j['items'] as List)
+            .map((e) => Post.fromJson(e as Map<String, dynamic>))
+            .toList(),
+        j['nextCursor'] as String?,
+      );
+
+  final List<Post> items;
+  final String? nextCursor;
+}
+
+/// Audiencias y categorías válidas en la API (se validan de nuevo en el servidor).
+const audienceLabels = {
+  'PUBLIC': 'Público',
+  'FOLLOWERS': 'Seguidores',
+  'CLOSE_CIRCLE': 'Círculo cercano',
+  'PRIVATE': 'Solo yo',
+};
+
+const categories = [
+  'reflexiones',
+  'historias',
+  'musica',
+  'humor',
+  'noticias',
+  'educacion',
+  'deportes',
+  'tecnologia',
+  'otros',
+];
+
+String formatDuration(Duration d) {
+  final m = d.inMinutes.remainder(60).toString().padLeft(1, '0');
+  final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+  return '$m:$s';
+}
+
+abstract class PostsRepository {
+  Future<PostPage> listByUser(String username, {String? cursor});
+  Future<Post> create({
+    required String assetId,
+    String? title,
+    String? description,
+    String? category,
+    required String audience,
+    required String listenMode,
+  });
+}

@@ -1,29 +1,86 @@
-import 'package:material_ui/material_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
 
+import '../features/auth/presentation/auth_controller.dart';
+import '../features/auth/presentation/login_screen.dart';
+import '../features/auth/presentation/register_screen.dart';
+import '../features/posts/presentation/publish_screen.dart';
+import '../features/profile/presentation/profile_screen.dart';
+import '../features/recorder/presentation/recorder_screen.dart';
 import 'shell.dart';
 
-final GoRouter appRouter = GoRouter(
-  initialLocation: '/home',
-  routes: [
-    StatefulShellRoute.indexedStack(
-      builder: (context, state, shell) => AppShell(shell: shell),
-      branches: [
-        _branch('/home', 'Inicio'),
-        _branch('/explore', 'Explorar'),
-        _branch('/record', 'Grabar'),
-        _branch('/chats', 'Chats'),
-        _branch('/profile', 'Perfil'),
-      ],
-    ),
-  ],
-);
+const _authRoutes = {'/login', '/register'};
 
-StatefulShellBranch _branch(String path, String label) {
-  return StatefulShellBranch(routes: [
-    GoRoute(
-      path: path,
-      builder: (context, state) => Center(child: Text(label)),
-    ),
-  ]);
+/// Avisa al router cuando cambia la sesión para que vuelva a evaluar la redirección.
+class _SessionListenable extends ChangeNotifier {
+  _SessionListenable(Ref ref) {
+    ref.listen(authControllerProvider, (_, __) => notifyListeners());
+  }
+}
+
+final routerProvider = Provider<GoRouter>((ref) {
+  final session = _SessionListenable(ref);
+  ref.onDispose(session.dispose);
+
+  final router = GoRouter(
+    initialLocation: '/splash',
+    refreshListenable: session,
+    redirect: (context, state) {
+      final auth = ref.read(authControllerProvider);
+      final loc = state.matchedLocation;
+      if (auth.isLoading) return loc == '/splash' ? null : '/splash';
+      final loggedIn = auth.valueOrNull != null;
+      if (!loggedIn) return _authRoutes.contains(loc) ? null : '/login';
+      if (_authRoutes.contains(loc) || loc == '/splash') return '/home';
+      return null;
+    },
+    routes: [
+      GoRoute(
+        path: '/splash',
+        builder: (_, __) =>
+            const Scaffold(body: Center(child: CircularProgressIndicator())),
+      ),
+      GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
+      GoRoute(path: '/register', builder: (_, __) => const RegisterScreen()),
+      GoRoute(
+        path: '/u/:username',
+        builder: (_, state) =>
+            ProfileScreen(username: state.pathParameters['username']),
+      ),
+      GoRoute(
+        path: '/publish',
+        builder: (_, state) => PublishScreen(args: state.extra! as PublishArgs),
+      ),
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, shell) => AppShell(shell: shell),
+        branches: [
+          _branch('/home', (_) => const _Placeholder('Tu feed llegará pronto')),
+          _branch('/explore', (_) => const _Placeholder('Explorar')),
+          _branch('/record', (_) => const RecorderScreen()),
+          _branch('/chats', (_) => const _Placeholder('Chats')),
+          _branch('/profile', (_) => const ProfileScreen()),
+        ],
+      ),
+    ],
+  );
+  ref.onDispose(router.dispose);
+  return router;
+});
+
+StatefulShellBranch _branch(
+    String path, Widget Function(BuildContext) builder) {
+  return StatefulShellBranch(
+    routes: [GoRoute(path: path, builder: (context, _) => builder(context))],
+  );
+}
+
+class _Placeholder extends StatelessWidget {
+  const _Placeholder(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) =>
+      Scaffold(body: Center(child: Text(text)));
 }

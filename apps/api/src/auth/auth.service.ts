@@ -155,6 +155,13 @@ export class AuthService {
     return `${base}${randomBytes(3).toString('hex')}`.slice(0, 20);
   }
 
+  /** Usuario de la sesión actual (la app lo usa para restaurar la sesión al abrir). */
+  async me(userId: string) {
+    const user = await this.prisma.user.findFirst({ where: { id: userId, deletedAt: null } });
+    if (!user) throw new UnauthorizedException();
+    return { id: user.id, username: user.username, role: user.role, emailVerified: user.emailVerified };
+  }
+
   async verifyEmail(token: string) {
     const rec = await this.consumeToken(token, TokenType.EMAIL_VERIFY);
     await this.prisma.user.update({ where: { id: rec.userId }, data: { emailVerified: true } });

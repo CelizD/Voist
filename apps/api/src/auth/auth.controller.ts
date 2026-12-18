@@ -62,7 +62,7 @@ export class AuthController {
   async reset(@Body() dto: ResetPasswordDto) { await this.auth.resetPassword(dto.token, dto.newPassword); }
 
   @Get('me') @ApiBearerAuth() @UseGuards(JwtAuthGuard)
-  me(@Req() req: { user: { sub: string; role: string } }) { return req.user; }
+  me(@Req() req: { user: { sub: string } }) { return this.auth.me(req.user.sub); }
 
   @Get('sessions') @ApiBearerAuth() @UseGuards(JwtAuthGuard)
   sessions(@Req() req: { user: { sub: string } }) { return this.auth.listSessions(req.user.sub); }

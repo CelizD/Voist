@@ -1,0 +1,214 @@
+import 'dart:async';
+
+import 'package:voist/features/auth/domain/auth.dart';
+import 'package:voist/features/posts/domain/post.dart';
+import 'package:voist/features/profile/domain/profile.dart';
+import 'package:voist/features/recorder/data/recorder_service.dart';
+
+const ana =
+    AuthUser(id: 'u1', username: 'ana', role: 'USER', emailVerified: false);
+
+class FakeAuthRepository implements AuthRepository {
+  FakeAuthRepository({this.restored});
+
+  AuthUser? restored;
+  Object? loginError;
+  Object? registerError;
+  int logins = 0;
+  int registers = 0;
+  int logouts = 0;
+  Map<String, String>? lastRegister;
+
+  @override
+  Future<AuthUser> login(String identifier, String password) async {
+    logins++;
+    if (loginError != null) throw loginError!;
+    return ana;
+  }
+
+  @override
+  Future<AuthUser> register({
+    required String email,
+    required String username,
+    required String password,
+  }) async {
+    registers++;
+    lastRegister = {'email': email, 'username': username, 'password': password};
+    if (registerError != null) throw registerError!;
+    return ana;
+  }
+
+  @override
+  Future<AuthUser?> restore() async => restored;
+
+  @override
+  Future<void> logout() async => logouts++;
+}
+
+Map<String, dynamic> profileJson({
+  String username = 'bob',
+  String relationship = 'NONE',
+  bool isSelf = false,
+  int followers = 3,
+  String? displayName = 'Bob Rivera',
+  String? bio = 'Hola',
+}) =>
+    {
+      'id': 'id-$username',
+      'username': username,
+      'displayName': displayName,
+      'bio': bio,
+      'isPrivate': false,
+      'hasAvatar': false,
+      'hasVoiceBio': false,
+      'followersCount': followers,
+      'followingCount': 7,
+      'relationship': relationship,
+      'isSelf': isSelf,
+      'shareUrl': 'https://voist.app/u/$username',
+    };
+
+Map<String, dynamic> postJson(
+        {String id = 'p1',
+        String? title = 'Mi historia',
+        bool pinned = false}) =>
+    {
+      'id': id,
+      'author': {'id': 'id-bob', 'username': 'bob', 'displayName': null},
+      'title': title,
+      'description': null,
+      'category': 'historias',
+      'hashtags': ['voist'],
+      'audience': 'PUBLIC',
+      'listenMode': 'ONE_LISTEN',
+      'durationMs': 83000,
+      'waveform': [10, 50, 100, 40],
+      'pinned': pinned,
+      'counts': {'plays': 2, 'likes': 1, 'replies': 0},
+    };
+
+class FakeProfileRepository implements ProfileRepository {
+  FakeProfileRepository(this.profile);
+
+  Map<String, dynamic> profile;
+  Object? getError;
+  final List<String> calls = [];
+  Map<String, Object?>? lastUpdate;
+
+  @override
+  Future<Profile> getProfile(String username) async {
+    if (getError != null) throw getError!;
+    return Profile.fromJson(profile);
+  }
+
+  @override
+  Future<String> follow(String username) async {
+    calls.add('follow');
+    profile = {
+      ...profile,
+      'relationship': 'ACCEPTED',
+      'followersCount': (profile['followersCount'] as int) + 1
+    };
+    return 'ACCEPTED';
+  }
+
+  @override
+  Future<void> unfollow(String username) async {
+    calls.add('unfollow');
+    profile = {
+      ...profile,
+      'relationship': 'NONE',
+      'followersCount': (profile['followersCount'] as int) - 1
+    };
+  }
+
+  @override
+  Future<void> updateMe(
+      {String? displayName, String? bio, bool? isPrivate}) async {
+    calls.add('update');
+    lastUpdate = {
+      'displayName': displayName,
+      'bio': bio,
+      'isPrivate': isPrivate
+    };
+    profile = {...profile, 'displayName': displayName, 'bio': bio};
+  }
+}
+
+class FakePostsRepository implements PostsRepository {
+  FakePostsRepository({List<Map<String, dynamic>>? pages})
+      : pages = pages ?? [];
+
+  /// Cada elemento es una página (`items`, `nextCursor`).
+  final List<Map<String, dynamic>> pages;
+  Object? createError;
+  final List<Map<String, Object?>> created = [];
+  final List<String?> cursors = [];
+
+  @override
+  Future<PostPage> listByUser(String username, {String? cursor}) async {
+    cursors.add(cursor);
+    if (pages.isEmpty) return const PostPage([], null);
+    final i = cursor == null ? 0 : int.parse(cursor);
+    return PostPage.fromJson(pages[i]);
+  }
+
+  @override
+  Future<Post> create({
+    required String assetId,
+    String? title,
+    String? description,
+    String? category,
+    required String audience,
+    required String listenMode,
+  }) async {
+    if (createError != null) throw createError!;
+    created.add({
+      'assetId': assetId,
+      'title': title,
+      'description': description,
+      'category': category,
+      'audience': audience,
+      'listenMode': listenMode,
+    });
+    return Post.fromJson(postJson());
+  }
+}
+
+class FakeRecorder implements RecorderService {
+  bool permission = true;
+  Object? startError;
+  String? stopResult = '/tmp/rec.m4a';
+  final List<String> calls = [];
+  final StreamController<double> level = StreamController<double>.broadcast();
+
+  @override
+  Future<bool> ensurePermission() async => permission;
+
+  @override
+  Future<void> start(String path) async {
+    if (startError != null) throw startError!;
+    calls.add('start:$path');
+  }
+
+  @override
+  Future<void> pause() async => calls.add('pause');
+
+  @override
+  Future<void> resume() async => calls.add('resume');
+
+  @override
+  Future<String?> stop() async {
+    calls.add('stop');
+    return stopResult;
+  }
+
+  @override
+  Future<void> cancel() async => calls.add('cancel');
+
+  @override
+  Stream<double> get levels => level.stream;
+
+  @override
+  Future<void> dispose() async {}
+}
