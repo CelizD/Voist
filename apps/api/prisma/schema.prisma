@@ -59,6 +59,7 @@ model User {
   following          Follow[]            @relation("follower")
   followers          Follow[]            @relation("following")
   listenSessions     ListenSession[]
+  audioAssets        AudioAsset[]
   blocksMade         Block[]             @relation("blocker")
   blockedBy          Block[]             @relation("blocked")
   mutesMade          Mute[]              @relation("muter")
@@ -167,4 +168,28 @@ model Mute {
   muted     User     @relation("muted", fields: [mutedId], references: [id], onDelete: Cascade)
 
   @@id([muterId, mutedId])
+}
+
+enum AudioPurpose {
+  POST
+  REPLY
+  MESSAGE
+  VOICE_BIO
+}
+
+model AudioAsset {
+  id         String           @id @default(uuid())
+  ownerId    String
+  purpose    AudioPurpose
+  status     ProcessingStatus @default(UPLOADING)
+  rawKey     String
+  key        String?
+  sizeBytes  Int?
+  durationMs Int?
+  waveform   Json?
+  error      String?
+  createdAt  DateTime         @default(now())
+  owner      User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+
+  @@index([ownerId, createdAt])
 }

@@ -1,0 +1,68 @@
+import { BadRequestException, NotFoundException } from '@nestjs/common';
+import { AudioService } from './audio.service';
+
+function setup() {
+  const prisma: any = {
+    audioAsset: {
+      create: jest.fn().mockResolvedValue({ id: 'a1' }),
+      update: jest.fn().mockImplementation(async ({ data }: any) => ({ id: 'a1', ...data })),
+      findUnique: jest.fn(), updateMany: jest.fn(),
+    },
+  };
+  const storage: any = { presignPut: jest.fn().mockResolvedValue('https://s3/put'), size: jest.fn() };
+  const queue: any = { enqueue: jest.fn(), listen: jest.fn() };
+  return { prisma, storage, queue, svc: new AudioService(prisma, storage, queue) };
+}
+const asset = (over = {}) => ({
+  id: 'a1', ownerId: 'u1', purpose: 'VOICE_BIO', status: 'UPLOADING', rawKey: 'raw/u1/a1', sizeBytes: 1000, ...over,
+});
+
+describe('AudioService', () => {
+  it('crea la subida con clave privada por usuario y límite del propósito', async () => {
+    const { storage, svc } = setup();
+    const res = await svc.createUpload('u1', { purpose: 'VOICE_BIO', contentType: 'audio/mp4', sizeBytes: 1000 } as any);
+    expect(storage.presignPut).toHaveBeenCalledWith('raw/u1/a1', 'audio/mp4', 1000);
+    expect(res).toMatchObject({ id: 'a1', uploadUrl: 'https://s3/put', maxSeconds: 30 });
+  });
+
+  it('complete: encola con el límite correcto y pasa a PROCESSING', async () => {
+    const { prisma, storage, queue, svc } = setup();
+    prisma.audioAsset.findUnique.mockResolvedValue(asset());
+    storage.size.mockResolvedValue(1000);
+    const res = await svc.complete('u1', 'a1');
+    expect(queue.enqueue).toHaveBeenCalledWith({
+      assetId: 'a1', rawKey: 'raw/u1/a1', outKey: 'audio/u1/a1.m4a', maxSeconds: 30,
+    });
+    expect(res.status).toBe('PROCESSING');
+  });
+
+  it('complete: falla si el archivo no se subió o el tamaño no coincide', async () => {
+    const { prisma, storage, svc } = setup();
+    prisma.audioAsset.findUnique.mockResolvedValue(asset());
+    storage.size.mockResolvedValue(null);
+    await expect(svc.complete('u1', 'a1')).rejects.toBeInstanceOf(BadRequestException);
+    storage.size.mockResolvedValue(999);
+    await expect(svc.complete('u1', 'a1')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('complete es idempotente y no reencola', async () => {
+    const { prisma, queue, svc } = setup();
+    prisma.audioAsset.findUnique.mockResolvedValue(asset({ status: 'PROCESSING' }));
+    await svc.complete('u1', 'a1');
+    expect(queue.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('un audio ajeno se ve como inexistente', async () => {
+    const { prisma, svc } = setup();
+    prisma.audioAsset.findUnique.mockResolvedValue(asset({ ownerId: 'otro' }));
+    await expect(svc.get('u1', 'a1')).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('aplica resultado y fallo del worker', async () => {
+    const { prisma, svc } = setup();
+    await svc.applyResult('a1', { key: 'audio/u1/a1.m4a', durationMs: 5000, waveform: [1] });
+    expect(prisma.audioAsset.updateMany.mock.calls[0][0].data).toMatchObject({ status: 'READY', durationMs: 5000 });
+    await svc.applyFailure('a1', 'Duración máxima: 30s');
+    expect(prisma.audioAsset.updateMany.mock.calls[1][0].data).toMatchObject({ status: 'FAILED' });
+  });
+});

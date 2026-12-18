@@ -29,8 +29,18 @@
 - [x] F03.10 bloqueo y silencio · F03.11 búsqueda · F03.12 sugerencias · F03.13 enlace compartible
 - [ ] Pendiente: el silencio se aplicará en el feed (F07); la pantalla de perfil en Flutter.
 
+## F04 Motor de audio (backend)
+Flujo: la app pide URL firmada (`POST /v1/audio/uploads`) → sube directo al bucket privado → `POST /v1/audio/uploads/:id/complete` → cola BullMQ → worker FFmpeg → `GET /v1/audio/:id` (estado, duración, waveform).
+- [x] F04.09 compresión AAC mono 64 kbps · F04.11 validación con ffprobe/FFmpeg
+- [x] F04.10 subida con URL firmada (tamaño exacto, un objeto) y reintentos de procesamiento (3, backoff)
+- [x] F04.12 forma de onda (64 barras) · F04.13 normalización de volumen (loudnorm)
+- [x] F04.14 almacenamiento privado (el original se borra siempre)
+- [x] Límites del plan: post 5 min, respuesta 2, mensaje 5, bio de voz 30 s
+- [ ] F04.01–.08, .15 (cliente Flutter: permisos, grabación con `record`, recorte, borradores en Drift, interrupciones, progreso de subida)
+- [ ] Pendiente: probar el flujo completo contra MinIO y PostgreSQL reales; asociar `AudioAsset` a publicaciones (F05) y a `voiceBioKey` (F03.05).
+
 ## Siguiente
-F04 Motor de audio (grabación, subida, worker FFmpeg) o cliente Flutter de auth y perfiles.
+F05 Publicaciones (usa `AudioAsset`), o cliente Flutter (auth, perfil, grabadora).
 
 ## Decisiones abiertas del plan
 - Elegir nicho y región de lanzamiento antes de terminar la Fase 2.
