@@ -39,8 +39,22 @@ Flujo: la app pide URL firmada (`POST /v1/audio/uploads`) → sube directo al bu
 - [ ] F04.01–.08, .15 (cliente Flutter: permisos, grabación con `record`, recorte, borradores en Drift, interrupciones, progreso de subida)
 - [ ] Pendiente: probar el flujo completo contra MinIO y PostgreSQL reales; asociar `AudioAsset` a publicaciones (F05) y a `voiceBioKey` (F03.05).
 
+## F05 Publicaciones de voz (API)
+Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca recibe `audioKey`.
+- [x] F05.01 crear · F05.02 título/descripción · F05.03 categorías (`GET /v1/posts/categories`)
+- [x] F05.04 hashtags (explícitos + `#etiquetas` de la descripción) y `GET /v1/posts/hashtag/:tag`
+- [x] F05.05 audiencia: PUBLIC, FOLLOWERS, CLOSE_CIRCLE (círculo cercano), PRIVATE; los bloqueos y las cuentas privadas se respetan
+- [x] F05.06 modo de escucha UNLIMITED/ONE_LISTEN al publicar (inmutable después; se hace cumplir en F06)
+- [x] F05.07 editar · F05.08 borrar (lógico) · F05.09 fijar (una por perfil) · F05.10 enlace (`shareUrl`)
+- [x] F05.11 estados: solo se publica un audio READY · F05.12 contadores (plays/likes/replies; se incrementan en F06/F08)
+- [x] Límite de 20 publicaciones diarias · listado paginado `GET /v1/users/:username/posts`
+- [x] Corrección de F03: la bio de voz referencia un `AudioAsset` propio (`voiceBioAssetId`) y las respuestas ya no incluyen claves de S3
+
+## CI
+`api`: PostgreSQL real, `migrate deploy`, comprobación de que las migraciones coinciden con `schema.prisma`, unit + e2e. `audio-worker`: FFmpeg real. `mobile`: format, analyze, test.
+
 ## Siguiente
-F05 Publicaciones (usa `AudioAsset`), o cliente Flutter (auth, perfil, grabadora).
+F06 Reproducción y OneListen (URLs temporales, sesiones de escucha), o cliente Flutter.
 
 ## Decisiones abiertas del plan
 - Elegir nicho y región de lanzamiento antes de terminar la Fase 2.

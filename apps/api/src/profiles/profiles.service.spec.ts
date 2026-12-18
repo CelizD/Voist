@@ -13,6 +13,7 @@ function setup() {
     },
     block: { count: jest.fn().mockResolvedValue(0), upsert: jest.fn(), deleteMany: jest.fn(), findMany: jest.fn().mockResolvedValue([]) },
     mute: { upsert: jest.fn(), deleteMany: jest.fn() },
+    audioAsset: { findUnique: jest.fn() },
     $transaction: jest.fn().mockResolvedValue([]),
   };
   return { prisma, svc: new ProfilesService(prisma) };
@@ -97,5 +98,20 @@ describe('ProfilesService', () => {
   it('la búsqueda ignora términos de menos de 2 caracteres', async () => {
     const { svc } = setup();
     await expect(svc.search('ana', '@a')).resolves.toEqual([]);
+  });
+
+  it('la bio de voz solo acepta un audio propio, listo y del propósito correcto', async () => {
+    const { prisma, svc } = setup();
+    prisma.user.update.mockResolvedValue(user('ana'));
+    const ok = { ownerId: 'ana', purpose: 'VOICE_BIO', status: 'READY', key: 'audio/ana/x.m4a' };
+    prisma.audioAsset.findUnique.mockResolvedValue(ok);
+    await svc.updateMe('ana', { voiceBioAssetId: 'x' });
+    expect(prisma.user.update.mock.calls[0][0].data.voiceBioKey).toBe('audio/ana/x.m4a');
+    for (const bad of [{ ownerId: 'otro' }, { purpose: 'POST' }, { status: 'PROCESSING' }]) {
+      prisma.audioAsset.findUnique.mockResolvedValue({ ...ok, ...bad });
+      await expect(svc.updateMe('ana', { voiceBioAssetId: 'x' })).rejects.toBeInstanceOf(BadRequestException);
+    }
+    await svc.updateMe('ana', { voiceBioAssetId: null });
+    expect(prisma.user.update.mock.calls[1][0].data.voiceBioKey).toBeNull();
   });
 });

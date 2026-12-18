@@ -60,6 +60,8 @@ model User {
   followers          Follow[]            @relation("following")
   listenSessions     ListenSession[]
   audioAssets        AudioAsset[]
+  closeCircle        CloseFriend[]       @relation("circleOwner")
+  inCloseCircleOf    CloseFriend[]       @relation("circleFriend")
   blocksMade         Block[]             @relation("blocker")
   blockedBy          Block[]             @relation("blocked")
   mutesMade          Mute[]              @relation("muter")
@@ -106,10 +108,19 @@ model Post {
   pinned         Boolean          @default(false)
   createdAt      DateTime         @default(now())
   deletedAt      DateTime?
+  assetId        String?          @unique
+  category       String?
+  hashtags       String[]
+  playCount      Int              @default(0)
+  likeCount      Int              @default(0)
+  replyCount     Int              @default(0)
   author         User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
   listenSessions ListenSession[]
+  asset          AudioAsset?      @relation(fields: [assetId], references: [id])
 
   @@index([authorId, createdAt])
+  @@index([audience, createdAt])
+  @@index([hashtags], type: Gin)
 }
 
 // OneListen: el servidor es la fuente de verdad. Un usuario solo puede consumir una vez por post.
@@ -190,6 +201,17 @@ model AudioAsset {
   error      String?
   createdAt  DateTime         @default(now())
   owner      User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  post       Post?
 
   @@index([ownerId, createdAt])
+}
+
+model CloseFriend {
+  ownerId   String
+  friendId  String
+  createdAt DateTime @default(now())
+  owner     User     @relation("circleOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  friend    User     @relation("circleFriend", fields: [friendId], references: [id], onDelete: Cascade)
+
+  @@id([ownerId, friendId])
 }

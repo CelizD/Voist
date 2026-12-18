@@ -4,14 +4,33 @@ jobs:
   api:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: apps/api } }
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: voist, POSTGRES_PASSWORD: voist, POSTGRES_DB: voist }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U voist" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://voist:voist@localhost:5432/voist
+      JWT_SECRET: ci-secret
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      - run: npm install
+      - run: npm ci
       - run: npx prisma generate
+      - run: npx prisma validate
+      - name: Aplicar migraciones en PostgreSQL
+        run: npx prisma migrate deploy
+      - name: Las migraciones coinciden con schema.prisma
+        run: |
+          PGPASSWORD=voist psql -h localhost -U voist -d voist -c 'create database shadow'
+          npx prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel prisma/schema.prisma \
+            --shadow-database-url postgresql://voist:voist@localhost:5432/shadow --exit-code
       - run: npm run build
       - run: npm test
+      - run: npm run test:e2e
   audio-worker:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: workers/audio } }

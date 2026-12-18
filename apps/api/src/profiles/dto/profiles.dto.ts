@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsBoolean, IsInt, IsOptional, IsString, Matches, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class UpdateProfileDto {
@@ -9,9 +9,8 @@ export class UpdateProfileDto {
   @Matches(/^[a-z0-9_]{3,20}$/, { message: 'username: 3-20 caracteres a-z, 0-9 o _' })
   username?: string;
   @ApiProperty({ required: false }) @IsOptional() @IsBoolean() isPrivate?: boolean;
-  @ApiProperty({ required: false, description: 'Clave de archivo (tras subirlo, F04)' })
-  @IsOptional() @IsString() @MaxLength(200) avatarKey?: string;
-  @ApiProperty({ required: false }) @IsOptional() @IsString() @MaxLength(200) voiceBioKey?: string;
+  @ApiProperty({ required: false, nullable: true, description: 'AudioAsset (VOICE_BIO, READY) propio; null la quita' })
+  @IsOptional() @IsUUID() voiceBioAssetId?: string | null;
 }
 
 export class PageDto {

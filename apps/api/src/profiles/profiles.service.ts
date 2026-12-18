@@ -5,9 +5,11 @@ import { FollowStatus, Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { UpdateProfileDto } from './dto/profiles.dto';
 
+// Nunca se devuelven claves de almacenamiento al cliente: solo si existe avatar o bio de voz.
 const PUBLIC_SELECT = {
-  id: true, username: true, displayName: true, bio: true, avatarKey: true, voiceBioKey: true, isPrivate: true,
+  id: true, username: true, displayName: true, bio: true, isPrivate: true,
 } satisfies Prisma.UserSelect;
+const PROFILE_SELECT = { ...PUBLIC_SELECT, avatarKey: true, voiceBioKey: true } satisfies Prisma.UserSelect;
 
 const clampLimit = (n?: number) => Math.min(Math.max(n ?? 20, 1), 50);
 
@@ -18,7 +20,7 @@ export class ProfilesService {
   private async findByUsername(username: string) {
     const user = await this.prisma.user.findFirst({
       where: { username: username.toLowerCase(), deletedAt: null },
-      select: PUBLIC_SELECT,
+      select: PROFILE_SELECT,
     });
     if (!user) throw new NotFoundException('Usuario no encontrado');
     return user;
@@ -41,7 +43,7 @@ export class ProfilesService {
   }
 
   async getProfile(viewerId: string | undefined, username: string) {
-    const user = await this.findVisible(viewerId, username);
+    const { avatarKey, voiceBioKey, ...user } = await this.findVisible(viewerId, username);
     const [followers, following, rel] = await Promise.all([
       this.prisma.follow.count({ where: { followingId: user.id, status: FollowStatus.ACCEPTED } }),
       this.prisma.follow.count({ where: { followerId: user.id, status: FollowStatus.ACCEPTED } }),
@@ -53,6 +55,8 @@ export class ProfilesService {
     ]);
     return {
       ...user,
+      hasAvatar: !!avatarKey,
+      hasVoiceBio: !!voiceBioKey,
       followersCount: followers,
       followingCount: following,
       relationship: rel ? rel.status : 'NONE',
@@ -69,7 +73,20 @@ export class ProfilesService {
       });
       if (taken) throw new ConflictException('Nombre de usuario no disponible');
     }
-    const user = await this.prisma.user.update({ where: { id: userId }, data: dto, select: PUBLIC_SELECT });
+    const { voiceBioAssetId, ...rest } = dto;
+    const data: Prisma.UserUpdateInput = { ...rest };
+    if (voiceBioAssetId !== undefined) {
+      if (voiceBioAssetId === null) data.voiceBioKey = null;
+      else {
+        // Solo un audio propio, ya procesado y creado para bio de voz (evita apuntar al audio de otro usuario).
+        const asset = await this.prisma.audioAsset.findUnique({ where: { id: voiceBioAssetId } });
+        if (!asset || asset.ownerId !== userId || asset.purpose !== 'VOICE_BIO' || asset.status !== 'READY' || !asset.key) {
+          throw new BadRequestException('Audio de bio no válido o aún en procesamiento');
+        }
+        data.voiceBioKey = asset.key;
+      }
+    }
+    const user = await this.prisma.user.update({ where: { id: userId }, data, select: PUBLIC_SELECT });
     // Al pasar a perfil público, las solicitudes pendientes se aceptan.
     if (dto.isPrivate === false) {
       await this.prisma.follow.updateMany({
