@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { Queue, QueueEvents } from 'bullmq';
 import { AUDIO_QUEUE, AudioJob, AudioJobResult } from './audio.constants';
 
@@ -10,6 +10,7 @@ function connection() {
 /** Cola BullMQ hacia el worker de audio. La API no procesa audio: solo encola y recibe el resultado. */
 @Injectable()
 export class AudioQueue implements OnModuleDestroy {
+  private readonly logger = new Logger(AudioQueue.name);
   private queue?: Queue<AudioJob, AudioJobResult>;
   private events?: QueueEvents;
 
@@ -35,6 +36,7 @@ export class AudioQueue implements OnModuleDestroy {
     failed: (assetId: string, reason: string) => Promise<void>;
   }) {
     this.events = new QueueEvents(AUDIO_QUEUE, { connection: connection() });
+    this.events.on('error', (err) => this.logger.error(`Redis/cola: ${err.message}`));
     this.events.on('completed', ({ jobId, returnvalue }) => {
       const result = (typeof returnvalue === 'string' ? JSON.parse(returnvalue) : returnvalue) as AudioJobResult;
       void handlers.completed(jobId, result);

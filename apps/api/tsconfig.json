@@ -1,7 +1,8 @@
 {
   "compilerOptions": {
-    "module": "commonjs", "target": "ES2022", "outDir": "./dist", "rootDir": "./src",
+    "module": "commonjs", "target": "ES2022", "outDir": "./dist",
     "declaration": false, "experimentalDecorators": true, "emitDecoratorMetadata": true,
     "strict": true, "esModuleInterop": true, "skipLibCheck": true, "incremental": true
-  }
+  },
+  "include": ["src", "test"]
 }
