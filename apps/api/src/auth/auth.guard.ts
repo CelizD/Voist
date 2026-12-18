@@ -38,3 +38,22 @@ export class RolesGuard implements CanActivate {
     return roles.some((r) => RANK[user.role] >= RANK[r]);
   }
 }
+
+/** Como JwtAuthGuard, pero permite peticiones anónimas (req.user queda undefined). */
+@Injectable()
+export class OptionalJwtGuard implements CanActivate {
+  constructor(private readonly jwt: JwtService) {}
+
+  async canActivate(ctx: ExecutionContext) {
+    const req = ctx.switchToHttp().getRequest();
+    const [type, token] = (req.headers.authorization ?? '').split(' ');
+    if (type === 'Bearer' && token) {
+      try {
+        req.user = await this.jwt.verifyAsync<JwtPayload>(token);
+      } catch {
+        /* token inválido: se trata como anónimo */
+      }
+    }
+    return true;
+  }
+}

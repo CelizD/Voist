@@ -21,8 +21,16 @@
 - [x] F02.10 Límite de intentos (throttler) · F02.11 Roles con jerarquía
 - [ ] Pendiente: proveedor real de correo (hoy `MailService` solo registra en el log), pantallas de auth en Flutter, pruebas e2e contra PostgreSQL.
 
+## F03 Perfiles y red social (API)
+- [x] F03.01 Perfil y edición · F03.02 username único · F03.04 bio de texto
+- [~] F03.03 foto y F03.05 bio de voz: el perfil guarda la clave del archivo; la subida llega con el almacenamiento (F04)
+- [x] F03.06 seguir/dejar de seguir · F03.07 solicitudes · F03.08 perfiles públicos y privados
+- [x] F03.09 listas de seguidores y seguidos (paginadas por cursor)
+- [x] F03.10 bloqueo y silencio · F03.11 búsqueda · F03.12 sugerencias · F03.13 enlace compartible
+- [ ] Pendiente: el silencio se aplicará en el feed (F07); la pantalla de perfil en Flutter.
+
 ## Siguiente
-F01 Design System y navegación, F03 Perfiles y red social.
+F04 Motor de audio (grabación, subida, worker FFmpeg) o cliente Flutter de auth y perfiles.
 
 ## Decisiones abiertas del plan
 - Elegir nicho y región de lanzamiento antes de terminar la Fase 2.
