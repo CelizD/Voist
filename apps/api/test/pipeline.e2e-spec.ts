@@ -1,0 +1,144 @@
+/**
+ * Pipeline completo con servicios reales: API (Nest) + PostgreSQL + Redis/BullMQ + almacenamiento S3 compatible
+ * (MinIO en CI) + el worker FFmpeg como proceso independiente.
+ * Requiere: workers/audio compilado (npm run build), ffmpeg, Redis, S3 y PostgreSQL.
+ */
+import { CreateBucketCommand, HeadObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { INestApplication, ValidationPipe, VersioningType } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { PrismaClient } from '@prisma/client';
+import { ChildProcess, execFileSync, spawn } from 'child_process';
+import { mkdtempSync, readFileSync, writeFileSync } from 'fs';
+import { tmpdir } from 'os';
+import { join, resolve } from 'path';
+import request from 'supertest';
+
+const env = {
+  JWT_SECRET: 'pipeline-secret',
+  REDIS_URL: process.env.REDIS_URL ?? 'redis://localhost:6379',
+  S3_ENDPOINT: process.env.S3_ENDPOINT ?? 'http://localhost:9000',
+  S3_BUCKET: process.env.S3_BUCKET ?? 'voist-audio',
+  S3_ACCESS_KEY: process.env.S3_ACCESS_KEY ?? 'voist',
+  S3_SECRET_KEY: process.env.S3_SECRET_KEY ?? 'voist-secret',
+  S3_REGION: 'us-east-1',
+};
+Object.assign(process.env, env);
+process.env.DATABASE_URL ??= 'postgresql://voist:voist@localhost:5432/voist';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { AppModule } = require('../src/app.module');
+
+const WORKER = resolve(__dirname, '../../../workers/audio/dist/main.js');
+
+describe('pipeline de audio (API + Redis + S3 + worker + PostgreSQL)', () => {
+  let app: INestApplication;
+  let worker: ChildProcess;
+  const db = new PrismaClient();
+  const s3 = new S3Client({
+    region: env.S3_REGION, endpoint: env.S3_ENDPOINT, forcePathStyle: true,
+    credentials: { accessKeyId: env.S3_ACCESS_KEY, secretAccessKey: env.S3_SECRET_KEY },
+  });
+  const dir = mkdtempSync(join(tmpdir(), 'voist-pipe-'));
+  const api = () => request(app.getHttpServer());
+  let token: string;
+  let userId: string;
+
+  const sine = (name: string, seconds: number) => {
+    const f = join(dir, name);
+    execFileSync('ffmpeg', ['-y', '-f', 'lavfi', '-i', `sine=frequency=440:duration=${seconds}`, f], { stdio: 'ignore' });
+    return f;
+  };
+
+  /** Flujo del cliente: pedir URL firmada → PUT directo al almacenamiento → complete → sondear estado. */
+  async function upload(file: string, contentType: string, purpose: string) {
+    const bytes = readFileSync(file);
+    const auth = { Authorization: `Bearer ${token}` };
+    const created = await api().post('/v1/audio/uploads').set(auth)
+      .send({ purpose, contentType, sizeBytes: bytes.length }).expect(201);
+    const put = await fetch(created.body.uploadUrl, { method: 'PUT', headers: created.body.headers, body: bytes });
+    expect(put.status).toBe(200);
+    await api().post(`/v1/audio/uploads/${created.body.id}/complete`).set(auth).expect(200);
+    for (let i = 0; i < 60; i++) {
+      const st = await api().get(`/v1/audio/${created.body.id}`).set(auth).expect(200);
+      if (st.body.status === 'READY' || st.body.status === 'FAILED') return { id: created.body.id as string, ...st.body };
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    throw new Error('Timeout esperando el procesamiento');
+  }
+
+  const exists = (key: string) =>
+    s3.send(new HeadObjectCommand({ Bucket: env.S3_BUCKET, Key: key })).then((r) => r.ContentLength ?? 0, () => null);
+
+  beforeAll(async () => {
+    await s3.send(new CreateBucketCommand({ Bucket: env.S3_BUCKET })).catch(() => undefined);
+    await db.$executeRawUnsafe('TRUNCATE "User" CASCADE');
+
+    worker = spawn('node', [WORKER], { env: { ...process.env, ...env } });
+    await new Promise<void>((ok, fail) => {
+      const t = setTimeout(() => fail(new Error('El worker no arrancó')), 20000);
+      worker.stdout!.on('data', (d) => d.toString().includes('worker listo') && (clearTimeout(t), ok()));
+      worker.stderr!.on('data', (d) => process.stderr.write(`[worker] ${d}`));
+      worker.on('exit', (c) => fail(new Error(`worker terminó (${c})`)));
+    });
+
+    const mod = await Test.createTestingModule({ imports: [AppModule] }).compile();
+    app = mod.createNestApplication();
+    app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
+    app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
+    await app.init();
+    const reg = await api().post('/v1/auth/register')
+      .send({ email: 'pipe@test.com', username: 'pipe', password: 'secreto123', acceptTerms: true }).expect(201);
+    token = reg.body.accessToken;
+    userId = reg.body.user.id;
+  });
+
+  afterAll(async () => {
+    worker?.removeAllListeners('exit');
+    worker?.kill('SIGTERM');
+    await app?.close();
+    await db.$disconnect();
+  });
+
+  it('procesa un audio real: comprime, mide, genera waveform, borra el original y permite publicar', async () => {
+    const file = sine('ok.wav', 3);
+    const res = await upload(file, 'audio/wav', 'POST');
+    expect(res.status).toBe('READY');
+    expect(res.durationMs).toBeGreaterThan(2700);
+    expect(res.durationMs).toBeLessThan(3400);
+    expect(res.waveform).toHaveLength(64);
+
+    const asset = await db.audioAsset.findUniqueOrThrow({ where: { id: res.id } });
+    expect(asset.key).toBe(`audio/${userId}/${res.id}.m4a`);
+    const processed = await exists(asset.key!);
+    expect(processed).not.toBeNull();
+    expect(processed!).toBeLessThan(readFileSync(file).length); // AAC 64 kbps pesa menos que el WAV
+    expect(await exists(asset.rawKey)).toBeNull(); // el original no se conserva
+
+    const post = await api().post('/v1/posts').set({ Authorization: `Bearer ${token}` })
+      .send({ assetId: res.id, title: 'De extremo a extremo', hashtags: ['voist'] }).expect(201);
+    expect(post.body.durationMs).toBe(res.durationMs);
+    await api().get(`/v1/posts/${post.body.id}`).expect(200);
+  });
+
+  it('rechaza un archivo que no es audio (FAILED, sin reintentos) y borra el original', async () => {
+    const f = join(dir, 'falso.wav');
+    writeFileSync(f, 'esto no es audio '.repeat(50));
+    const res = await upload(f, 'audio/wav', 'POST');
+    expect(res.status).toBe('FAILED');
+    expect(res.error).toMatch(/no v[aá]lido|audio/i);
+    const asset = await db.audioAsset.findUniqueOrThrow({ where: { id: res.id } });
+    expect(await exists(asset.rawKey)).toBeNull();
+  });
+
+  it('rechaza un audio más largo que el límite de su propósito (bio de voz: 30 s)', async () => {
+    const res = await upload(sine('largo.wav', 40), 'audio/wav', 'VOICE_BIO');
+    expect(res.status).toBe('FAILED');
+    expect(res.error).toContain('30s');
+  });
+
+  it('complete sin haber subido el archivo es un error y no encola nada', async () => {
+    const auth = { Authorization: `Bearer ${token}` };
+    const created = await api().post('/v1/audio/uploads').set(auth)
+      .send({ purpose: 'POST', contentType: 'audio/wav', sizeBytes: 1000 }).expect(201);
+    await api().post(`/v1/audio/uploads/${created.body.id}/complete`).set(auth).expect(400);
+  });
+});

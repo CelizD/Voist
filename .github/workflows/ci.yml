@@ -42,6 +42,48 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
+  pipeline:
+    name: pipeline (API + Redis + MinIO + worker)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_USER: voist, POSTGRES_PASSWORD: voist, POSTGRES_DB: voist }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U voist" --health-interval 5s --health-timeout 5s --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://voist:voist@localhost:5432/voist
+      REDIS_URL: redis://localhost:6379
+      S3_ENDPOINT: http://localhost:9000
+      S3_BUCKET: voist-audio
+      S3_ACCESS_KEY: voist
+      S3_SECRET_KEY: voist-secret
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: MinIO
+        run: |
+          docker run -d --name minio -p 9000:9000 -e MINIO_ROOT_USER=voist -e MINIO_ROOT_PASSWORD=voist-secret \
+            minio/minio server /data
+          curl --retry 30 --retry-connrefused --retry-delay 2 -sf http://localhost:9000/minio/health/ready
+      - name: Compilar el worker
+        working-directory: workers/audio
+        run: npm ci && npm run build
+      - name: API
+        working-directory: apps/api
+        run: |
+          npm ci
+          npx prisma generate
+          npx prisma migrate deploy
+          npm run test:pipeline
   mobile:
     runs-on: ubuntu-latest
     defaults: { run: { working-directory: apps/mobile } }

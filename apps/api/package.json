@@ -8,7 +8,8 @@
     "start": "node dist/main",
     "test": "jest",
     "prisma:generate": "prisma generate",
-    "test:e2e": "jest --config test/jest-e2e.json --runInBand"
+    "test:e2e": "jest --config test/jest-e2e.json --runInBand",
+    "test:pipeline": "jest --config test/jest-pipeline.json --runInBand"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1194.0",
