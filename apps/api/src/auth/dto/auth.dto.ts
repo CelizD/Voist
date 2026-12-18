@@ -1,0 +1,33 @@
+import { ApiProperty } from '@nestjs/swagger';
+import { Equals, IsEmail, IsOptional, IsString, Length, Matches, MinLength } from 'class-validator';
+
+export class RegisterDto {
+  @ApiProperty() @IsEmail() email!: string;
+  @ApiProperty() @Matches(/^[a-z0-9_]{3,20}$/, { message: 'username: 3-20 caracteres a-z, 0-9 o _' })
+  username!: string;
+  @ApiProperty() @IsString() @MinLength(8) password!: string;
+  @ApiProperty() @Equals(true, { message: 'Debes aceptar los términos y la política de privacidad' })
+  acceptTerms!: boolean;
+}
+
+export class LoginDto {
+  @ApiProperty({ description: 'Correo o nombre de usuario' }) @IsString() identifier!: string;
+  @ApiProperty() @IsString() password!: string;
+  @ApiProperty({ required: false }) @IsOptional() @IsString() deviceId?: string;
+}
+
+export class RefreshDto {
+  @ApiProperty() @IsString() @Length(20, 200) refreshToken!: string;
+}
+
+export class TokenDto {
+  @ApiProperty() @IsString() @Length(20, 200) token!: string;
+}
+
+export class ForgotPasswordDto {
+  @ApiProperty() @IsEmail() email!: string;
+}
+
+export class ResetPasswordDto extends TokenDto {
+  @ApiProperty() @IsString() @MinLength(8) newPassword!: string;
+}

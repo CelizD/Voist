@@ -1,0 +1,169 @@
+import {
+  ConflictException, Injectable, UnauthorizedException, BadRequestException,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { Role, TokenType, User } from '@prisma/client';
+import * as bcrypt from 'bcryptjs';
+import { createHash, randomBytes } from 'crypto';
+import { MailService } from '../mail/mail.service';
+import { PrismaService } from '../prisma/prisma.service';
+import { LoginDto, RegisterDto } from './dto/auth.dto';
+
+const REFRESH_TTL_MS = 30 * 24 * 3600 * 1000;
+const VERIFY_TTL_MS = 24 * 3600 * 1000;
+const RESET_TTL_MS = 3600 * 1000;
+
+export const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
+const newToken = () => randomBytes(48).toString('base64url');
+
+export interface JwtPayload { sub: string; role: Role }
+
+@Injectable()
+export class AuthService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwt: JwtService,
+    private readonly mail: MailService,
+  ) {}
+
+  async register(dto: RegisterDto) {
+    const email = dto.email.toLowerCase();
+    const exists = await this.prisma.user.findFirst({
+      where: { OR: [{ email }, { username: dto.username }] },
+      select: { id: true },
+    });
+    if (exists) throw new ConflictException('Correo o nombre de usuario no disponible');
+    const user = await this.prisma.user.create({
+      data: {
+        email,
+        username: dto.username,
+        passwordHash: await bcrypt.hash(dto.password, 12),
+        termsAcceptedAt: new Date(),
+      },
+    });
+    await this.sendVerification(user);
+    return this.issueTokens(user);
+  }
+
+  async login(dto: LoginDto) {
+    const id = dto.identifier.toLowerCase();
+    const user = await this.prisma.user.findFirst({
+      where: { OR: [{ email: id }, { username: id }], deletedAt: null },
+    });
+    // Misma respuesta para usuario inexistente y contraseña errónea.
+    const ok = user?.passwordHash ? await bcrypt.compare(dto.password, user.passwordHash) : false;
+    if (!user || !ok) throw new UnauthorizedException('Credenciales inválidas');
+    return this.issueTokens(user, dto.deviceId);
+  }
+
+  /** Rotación: cada refresh token se usa una vez. Reutilizar uno revocado revoca todas las sesiones. */
+  async refresh(refreshToken: string) {
+    const stored = await this.prisma.refreshToken.findUnique({
+      where: { tokenHash: sha256(refreshToken) },
+      include: { user: true },
+    });
+    if (!stored) throw new UnauthorizedException('Token inválido');
+    if (stored.revokedAt) {
+      await this.prisma.refreshToken.updateMany({
+        where: { userId: stored.userId, revokedAt: null },
+        data: { revokedAt: new Date() },
+      });
+      throw new UnauthorizedException('Token reutilizado: sesiones cerradas');
+    }
+    if (stored.expiresAt < new Date() || stored.user.deletedAt) {
+      throw new UnauthorizedException('Token expirado');
+    }
+    await this.prisma.refreshToken.update({ where: { id: stored.id }, data: { revokedAt: new Date() } });
+    return this.issueTokens(stored.user, stored.deviceId ?? undefined);
+  }
+
+  async logout(refreshToken: string) {
+    await this.prisma.refreshToken.updateMany({
+      where: { tokenHash: sha256(refreshToken), revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  }
+
+  async logoutAll(userId: string) {
+    await this.prisma.refreshToken.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+  }
+
+  listSessions(userId: string) {
+    return this.prisma.refreshToken.findMany({
+      where: { userId, revokedAt: null, expiresAt: { gt: new Date() } },
+      select: { id: true, deviceId: true, createdAt: true, expiresAt: true },
+      orderBy: { createdAt: 'desc' },
+    });
+  }
+
+  async verifyEmail(token: string) {
+    const rec = await this.consumeToken(token, TokenType.EMAIL_VERIFY);
+    await this.prisma.user.update({ where: { id: rec.userId }, data: { emailVerified: true } });
+  }
+
+  async forgotPassword(email: string) {
+    const user = await this.prisma.user.findFirst({ where: { email: email.toLowerCase(), deletedAt: null } });
+    // Respuesta idéntica exista o no la cuenta, para no filtrar usuarios.
+    if (!user) return;
+    const token = await this.createToken(user.id, TokenType.PASSWORD_RESET, RESET_TTL_MS);
+    await this.mail.send(user.email, 'Recupera tu contraseña de Voist', `Token: ${token}`);
+  }
+
+  async resetPassword(token: string, newPassword: string) {
+    const rec = await this.consumeToken(token, TokenType.PASSWORD_RESET);
+    await this.prisma.user.update({
+      where: { id: rec.userId },
+      data: { passwordHash: await bcrypt.hash(newPassword, 12) },
+    });
+    await this.logoutAll(rec.userId);
+  }
+
+  /** F02.09: desactivación y eliminación (borrado lógico) de la cuenta. */
+  async deleteAccount(userId: string) {
+    await this.prisma.user.update({ where: { id: userId }, data: { deletedAt: new Date() } });
+    await this.logoutAll(userId);
+  }
+
+  private async sendVerification(user: User) {
+    const token = await this.createToken(user.id, TokenType.EMAIL_VERIFY, VERIFY_TTL_MS);
+    await this.mail.send(user.email, 'Verifica tu correo en Voist', `Token: ${token}`);
+  }
+
+  private async createToken(userId: string, type: TokenType, ttlMs: number) {
+    const token = newToken();
+    await this.prisma.verificationToken.create({
+      data: { userId, type, tokenHash: sha256(token), expiresAt: new Date(Date.now() + ttlMs) },
+    });
+    return token;
+  }
+
+  private async consumeToken(token: string, type: TokenType) {
+    const rec = await this.prisma.verificationToken.findUnique({ where: { tokenHash: sha256(token) } });
+    if (!rec || rec.type !== type || rec.usedAt || rec.expiresAt < new Date()) {
+      throw new BadRequestException('Token inválido o expirado');
+    }
+    await this.prisma.verificationToken.update({ where: { id: rec.id }, data: { usedAt: new Date() } });
+    return rec;
+  }
+
+  private async issueTokens(user: User, deviceId?: string) {
+    const payload: JwtPayload = { sub: user.id, role: user.role };
+    const refreshToken = newToken();
+    await this.prisma.refreshToken.create({
+      data: {
+        userId: user.id,
+        tokenHash: sha256(refreshToken),
+        deviceId,
+        expiresAt: new Date(Date.now() + REFRESH_TTL_MS),
+      },
+    });
+    return {
+      accessToken: await this.jwt.signAsync(payload),
+      refreshToken,
+      user: { id: user.id, username: user.username, role: user.role, emailVerified: user.emailVerified },
+    };
+  }
+}
