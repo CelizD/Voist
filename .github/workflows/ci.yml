@@ -69,11 +69,16 @@ jobs:
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
-      - name: MinIO
+      - name: MinIO (binario oficial)
         run: |
-          docker run -d --name minio -p 9000:9000 -e MINIO_ROOT_USER=voist -e MINIO_ROOT_PASSWORD=voist-secret \
-            quay.io/minio/minio server /data
+          ARCH=$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
+          curl -sfL -o minio "https://dl.min.io/server/minio/release/linux-${ARCH}/minio"
+          chmod +x minio
+          MINIO_ROOT_USER=voist MINIO_ROOT_PASSWORD=voist-secret nohup ./minio server /tmp/minio-data > minio.log 2>&1 &
           curl --retry 30 --retry-connrefused --retry-delay 2 -sf http://localhost:9000/minio/health/ready
+      - name: Informativo - la imagen de docker-compose se puede descargar
+        continue-on-error: true
+        run: docker pull quay.io/minio/minio && docker pull quay.io/minio/mc
       - name: Compilar el worker
         working-directory: workers/audio
         run: npm ci && npm run build
