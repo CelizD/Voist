@@ -13,6 +13,8 @@ process.env.DATABASE_URL ??= 'postgresql://voist:voist@localhost:5432/voist';
 const { AppModule } = require('../src/app.module');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { OIDC_VERIFIERS, OidcVerifier } = require('../src/auth/oidc.verifier');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { StorageService } = require('../src/audio/storage.service');
 
 describe('Voist API (e2e, PostgreSQL real)', () => {
   let app: INestApplication;
@@ -54,7 +56,12 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       new SignJWT(claims).setProtectedHeader({ alg: 'RS256', kid: 'k1' }).setIssuer('https://accounts.google.com')
         .setAudience(aud).setSubject(sub).setIssuedAt().setExpirationTime('5m').sign(keys.privateKey);
     const mod = await Test.createTestingModule({ imports: [AppModule] })
-      .overrideProvider(OIDC_VERIFIERS).useValue({ GOOGLE: google }).compile();
+      .overrideProvider(OIDC_VERIFIERS).useValue({ GOOGLE: google })
+      // Sin S3: los fragmentos devuelven su propia clave, así se comprueba qué se entregó.
+      .overrideProvider(StorageService).useValue({
+        getBuffer: async (key: string) => Buffer.from(`bytes:${key}`),
+        presignGet: async (key: string) => `https://s3.test/${key}?sig=1`,
+      }).compile();
     app = mod.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
     app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
@@ -261,6 +268,237 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(JSON.stringify(profile.body)).not.toMatch(/voiceBioKey|avatarKey|audio\//);
       await api().patch('/v1/users/me').set(auth('bob')).send({ voiceBioAssetId: null }).expect(200);
       expect((await api().get('/v1/users/bob')).body.hasVoiceBio).toBe(false);
+    });
+  });
+  describe('reproducción y OneListen (F06)', () => {
+    const SEG = [4000, 4000, 4000, 4000, 2000]; // 18 s
+    const DEV_A = 'device-aaaaaaaa';
+    const DEV_B = 'device-bbbbbbbb';
+    let n = 0;
+    const post = (authorKey: string, over: Record<string, unknown> = {}) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `p${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'ONE_LISTEN',
+          audioKey: `audio/${ids[authorKey]}/p${n}.m4a`, durationMs: 18_000, segmentsMs: SEG, waveform: [1, 2], ...over,
+        } as any,
+      });
+    const play = (as: string, postId: string, body: Record<string, unknown> = {}) =>
+      api().post(`/v1/posts/${postId}/play`).set(auth(as)).send({ deviceId: DEV_A, ...body });
+    const sessionRow = (postId: string, as: string) =>
+      db.listenSession.findUniqueOrThrow({ where: { postId_userId: { postId, userId: ids[as] } } });
+    const sessionOf = (res: { body: { playlistUrl: string; sessionId: string } }) => ({
+      sid: res.body.sessionId, url: res.body.playlistUrl, token: res.body.playlistUrl.split('?t=')[1],
+    });
+    /** Retrocede el reloj de la sesión: simula que pasó tiempo real sin esperar. */
+    const age = (id: string, ms: number, over: Record<string, unknown> = {}) =>
+      db.$executeRawUnsafe(
+        `UPDATE "ListenSession" SET "resumedAt" = "resumedAt" - ($1 || ' milliseconds')::interval, "lastSeenAt" = now() WHERE id = $2`,
+        String(ms), id,
+      ).then(() => (Object.keys(over).length ? db.listenSession.update({ where: { id }, data: over }) : undefined));
+
+    beforeAll(async () => {
+      for (const u of ['rita', 'lia', 'max']) await register(u);
+    });
+
+    it('modo ilimitado: URL firmada de corta vida, sin sesión; el contador sube una vez por persona', async () => {
+      const p = await post('rita', { listenMode: 'UNLIMITED' });
+      const r1 = await play('lia', p.id).expect(200);
+      expect(r1.body).toMatchObject({ mode: 'UNLIMITED', durationMs: 18_000 });
+      expect(r1.body.url).toContain('https://s3.test/');
+      await play('lia', p.id).expect(200);
+      await play('max', p.id).expect(200);
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).playCount).toBe(2);
+      expect(await db.listenSession.count({ where: { postId: p.id } })).toBe(0);
+      await api().post(`/v1/posts/${p.id}/play`).send({ deviceId: DEV_A }).expect(401);
+    });
+
+    it('abrir la publicación no consume; el autoplay exige confirmación y no crea sesión sin ella', async () => {
+      const p = await post('rita');
+      await api().get(`/v1/posts/${p.id}`).set(auth('lia')).expect(200);
+      expect((await api().get(`/v1/posts/${p.id}/listen-state`).set(auth('lia'))).body.status).toBe('AVAILABLE');
+      const denied = await play('lia', p.id, { autoplay: true }).expect(409);
+      expect(denied.body.code).toBe('CONFIRMATION_REQUIRED');
+      expect(await db.listenSession.count({ where: { postId: p.id } })).toBe(0);
+      await play('lia', p.id, { autoplay: true, confirmed: true }).expect(200);
+      expect(await db.listenSession.count({ where: { postId: p.id } })).toBe(1);
+    });
+
+    it('el autor y las publicaciones no visibles: el autor escucha sin límite; sin acceso = 404', async () => {
+      const own = await post('rita');
+      for (let i = 0; i < 3; i++) expect((await play('rita', own.id).expect(200)).body.mode).toBe('UNLIMITED');
+      const hidden = await post('rita', { audience: 'FOLLOWERS' });
+      await play('lia', hidden.id).expect(404);
+    });
+
+    it('reserva atómica: 10 peticiones simultáneas crean una única sesión', async () => {
+      const p = await post('rita');
+      const results = await Promise.all(Array.from({ length: 10 }, () => play('lia', p.id)));
+      for (const r of results) expect(r.status).toBe(200);
+      expect(new Set(results.map((r) => r.body.sessionId)).size).toBe(1);
+      expect(await db.listenSession.count({ where: { postId: p.id } })).toBe(1);
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).playCount).toBe(1);
+      // Otra persona tiene su propia sesión.
+      const other = await play('max', p.id).expect(200);
+      expect(other.body.sessionId).not.toBe(results[0].body.sessionId);
+    });
+
+    it('entrega a ritmo real: nunca más de ~2 fragmentos por delante y sin volver atrás', async () => {
+      const p = await post('rita');
+      const r = await play('lia', p.id).expect(200);
+      const { sid, token } = sessionOf(r);
+      const pl = await api().get(r.body.playlistUrl).expect(200);
+      expect(pl.headers['content-type']).toContain('mpegurl');
+      // Fragmento en curso + 2 por delante; el resto no se anuncia.
+      for (const k of [0, 1, 2]) expect(pl.text).toContain(`seg/${k}.ts`);
+      expect(pl.text).not.toContain('seg/3.ts');
+      expect(pl.text).not.toContain('ENDLIST');
+      const seg0 = await api().get(`/v1/playback/${sid}/seg/0.ts?t=${token}`).expect(200);
+      expect(seg0.body.toString()).toContain(`audio/${ids.rita}/p${n}/seg_000.ts`);
+      await api().get(`/v1/playback/${sid}/seg/2.ts?t=${token}`).expect(200);
+      // Intentar descargar todo de golpe: el fragmento 3 aún no toca.
+      const early = await api().get(`/v1/playback/${sid}/seg/3.ts?t=${token}`).expect(429);
+      expect(early.body.code).toBe('TOO_EARLY');
+      expect(early.body.retryAfterSeconds).toBeGreaterThan(0);
+      await api().get(`/v1/playback/${sid}/seg/4.ts?t=${token}`).expect(429);
+
+      // Pasan 5 s reales: se anuncia el 3; el 0 aún se tolera (reintento de red).
+      await age(sid, 5000);
+      const pl2 = await api().get(r.body.playlistUrl).expect(200);
+      expect(pl2.text).toContain('seg/3.ts');
+      expect(pl2.text).not.toContain('seg/4.ts');
+      expect(pl2.text).toContain('MEDIA-SEQUENCE:1');
+      await api().get(`/v1/playback/${sid}/seg/3.ts?t=${token}`).expect(200);
+      await api().get(`/v1/playback/${sid}/seg/0.ts?t=${token}`).expect(200);
+      // Pasan 4 s más: termina la lista y el fragmento 0 ya no se entrega.
+      await age(sid, 4000);
+      const pl3 = await api().get(r.body.playlistUrl).expect(200);
+      expect(pl3.text).toContain('ENDLIST');
+      expect(pl3.text).toContain('MEDIA-SEQUENCE:2');
+      const back = await api().get(`/v1/playback/${sid}/seg/0.ts?t=${token}`).expect(403);
+      expect(back.body.code).toBe('NO_REWIND');
+      await api().get(`/v1/playback/${sid}/seg/9.ts?t=${token}`).expect(404);
+    });
+
+    it('credenciales: sin token, token ajeno o de acceso no sirven; el token de escucha no es sesión de usuario', async () => {
+      const p = await post('rita');
+      const r = await play('lia', p.id).expect(200);
+      const { sid, token } = sessionOf(r);
+      await api().get(`/v1/playback/${sid}/index.m3u8`).expect(401);
+      await api().get(`/v1/playback/${sid}/seg/0.ts?t=${tokens.lia}`).expect(401);
+      const otherPost = await post('rita');
+      const o = await play('lia', otherPost.id).expect(200);
+      await api().get(`/v1/playback/${sid}/seg/0.ts?t=${sessionOf(o).token}`).expect(401); // de otra sesión
+      await api().get('/v1/auth/me').set({ Authorization: `Bearer ${token}` }).expect(401);
+      await api().get(`/v1/playback/${sid}/seg/abc.ts?t=${token}`).expect(404);
+    });
+
+    it('pausa y continuación: conserva lo escuchado; no entrega bytes en pausa; otro dispositivo solo si está en pausa', async () => {
+      const p = await post('rita');
+      const r = await play('lia', p.id).expect(200);
+      const { sid, token } = sessionOf(r);
+      await age(sid, 3000);
+      const paused = await api().post(`/v1/playback/${sid}/pause`).set(auth('lia')).send({ deviceId: DEV_A }).expect(200);
+      expect(paused.body.status).toBe('PAUSED');
+      expect(paused.body.elapsedMs).toBeGreaterThanOrEqual(3000);
+      await api().post(`/v1/playback/${sid}/pause`).set(auth('lia')).send({ deviceId: DEV_A }).expect(200); // idempotente
+      expect((await sessionRow(p.id, 'lia')).accumulatedMs).toBeLessThan(3500);
+      const blocked = await api().get(`/v1/playback/${sid}/seg/0.ts?t=${token}`).expect(409);
+      expect(blocked.body.code).toBe('PAUSED');
+      await api().get(r.body.playlistUrl).expect(409);
+
+      // Continúa en OTRO dispositivo: misma sesión, mismo tiempo acumulado; el primero queda fuera.
+      const resumed = await play('lia', p.id, { deviceId: DEV_B }).expect(200);
+      expect(resumed.body.sessionId).toBe(sid);
+      expect(resumed.body.positionMs).toBeGreaterThanOrEqual(3000);
+      const b = sessionOf(resumed);
+      await api().get(`/v1/playback/${sid}/seg/1.ts?t=${b.token}`).expect(200);
+      const stale = await api().get(`/v1/playback/${sid}/seg/1.ts?t=${token}`).expect(409);
+      expect(stale.body.code).toBe('OTHER_DEVICE');
+      // Mientras B esté activo, A no puede quitarle la sesión.
+      const clash = await play('lia', p.id, { deviceId: DEV_A }).expect(409);
+      expect(clash.body.code).toBe('ACTIVE_ON_OTHER_DEVICE');
+    });
+
+    it('interrupción de red: sin latidos pasa a pausa sin contar el silencio y se puede continuar dentro de la ventana', async () => {
+      const p = await post('rita');
+      const r = await play('lia', p.id).expect(200);
+      const { sid } = sessionOf(r);
+      // 2 s de escucha y luego 40 s sin señal.
+      await db.$executeRawUnsafe(
+        `UPDATE "ListenSession" SET "resumedAt" = now() - interval '42 seconds', "lastSeenAt" = now() - interval '40 seconds' WHERE id = $1`, sid,
+      );
+      const st = await api().get(`/v1/posts/${p.id}/listen-state`).set(auth('lia')).expect(200);
+      expect(st.body.status).toBe('PAUSED');
+      expect(st.body.elapsedMs).toBeGreaterThanOrEqual(1900);
+      expect(st.body.elapsedMs).toBeLessThan(3000);
+      const again = await play('lia', p.id).expect(200);
+      expect(again.body.sessionId).toBe(sid);
+    });
+
+    it('caduca: pausa más larga que la ventana → sin sesión nueva ni bytes', async () => {
+      const p = await post('rita');
+      const r = await play('lia', p.id).expect(200);
+      const { sid, token } = sessionOf(r);
+      await api().post(`/v1/playback/${sid}/pause`).set(auth('lia')).send({ deviceId: DEV_A }).expect(200);
+      await db.listenSession.update({ where: { id: sid }, data: { pausedAt: new Date(Date.now() - 3 * 60_000) } });
+      const denied = await play('lia', p.id).expect(403);
+      expect(denied.body.code).toBe('ONE_LISTEN_EXPIRED');
+      await api().get(`/v1/playback/${sid}/seg/0.ts?t=${token}`).expect(403);
+      await play('lia', p.id).expect(403);
+      expect(await db.listenSession.count({ where: { postId: p.id } })).toBe(1);
+    });
+
+    it('consumir: no se puede dar por terminada antes de tiempo; al terminar queda bloqueada con sus metadatos', async () => {
+      const p = await post('rita');
+      const r = await play('lia', p.id).expect(200);
+      const { sid, token } = sessionOf(r);
+      const early = await api().post(`/v1/playback/${sid}/finish`).set(auth('lia')).send({ deviceId: DEV_A }).expect(409);
+      expect(early.body.code).toBe('NOT_FINISHED');
+      await api().post(`/v1/playback/${sid}/heartbeat`).set(auth('lia')).send({ deviceId: DEV_A, positionMs: 2000 }).expect(200);
+
+      await age(sid, 16_000);
+      const done = await api().post(`/v1/playback/${sid}/finish`).set(auth('lia')).send({ deviceId: DEV_A }).expect(200);
+      expect(done.body.status).toBe('CONSUMED');
+      await api().post(`/v1/playback/${sid}/finish`).set(auth('lia')).send({ deviceId: DEV_A }).expect(200); // idempotente
+
+      const denied = await play('lia', p.id, { deviceId: DEV_B }).expect(403);
+      expect(denied.body.code).toBe('ONE_LISTEN_CONSUMED');
+      await api().get(`/v1/playback/${sid}/seg/0.ts?t=${token}`).expect(403);
+      expect((await api().get(`/v1/posts/${p.id}/listen-state`).set(auth('lia'))).body.status).toBe('CONSUMED');
+
+      const hist = await api().get('/v1/playback/history').set(auth('lia')).expect(200);
+      const entry = hist.body.items.find((i: any) => i.post.id === p.id);
+      expect(entry).toMatchObject({ completed: true, locked: true });
+      expect(entry.post.title).toBe(p.title);
+      expect(JSON.stringify(hist.body)).not.toMatch(/audioKey|segmentsMs|audio\//);
+      // Otra persona sigue pudiendo escucharla una vez.
+      await play('max', p.id).expect(200);
+    });
+
+    it('si el tiempo real ya cubre la duración, el servidor la consume solo (aunque la app no avise)', async () => {
+      const p = await post('rita');
+      const r = await play('lia', p.id).expect(200);
+      const { sid } = sessionOf(r);
+      await age(sid, 19_000);
+      await api().get(r.body.playlistUrl).expect(403);
+      expect((await sessionRow(p.id, 'lia')).status).toBe('CONSUMED');
+    });
+
+    it('la sesión es solo de su dueño; la posición declarada se limita a lo autorizado', async () => {
+      const p = await post('rita');
+      const r = await play('lia', p.id).expect(200);
+      const { sid } = sessionOf(r);
+      await api().post(`/v1/playback/${sid}/pause`).set(auth('max')).send({ deviceId: DEV_A }).expect(404);
+      await api().post(`/v1/playback/${sid}/heartbeat`).set(auth('lia')).send({ deviceId: DEV_A, positionMs: 9_999 }).expect(200);
+      expect((await sessionRow(p.id, 'lia')).positionMs).toBeLessThanOrEqual(8100);
+      await api().post(`/v1/playback/${sid}/heartbeat`).set(auth('lia')).send({ deviceId: DEV_B, positionMs: 1 }).expect(409);
+    });
+
+    it('un audio sin fragmentos (aún no migrado) responde 422 y no crea sesión', async () => {
+      const p = await post('rita', { segmentsMs: [] });
+      const res = await play('lia', p.id).expect(422);
+      expect(res.body.code).toBe('NOT_STREAMABLE');
+      expect(await db.listenSession.count({ where: { postId: p.id } })).toBe(0);
     });
   });
 });

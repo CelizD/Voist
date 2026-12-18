@@ -29,6 +29,12 @@ export class StorageService {
     return getSignedUrl(this.s3, new GetObjectCommand({ Bucket: this.bucket, Key: key }), { expiresIn: ttlSeconds });
   }
 
+  /** Lee un objeto del bucket (la API lo reenvía: el cliente nunca recibe una URL de los fragmentos OneListen). */
+  async getBuffer(key: string): Promise<Buffer> {
+    const r = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
+    return Buffer.from(await r.Body!.transformToByteArray());
+  }
+
   /** Tamaño del objeto, o null si no existe. */
   async size(key: string): Promise<number | null> {
     try {

@@ -1,17 +1,17 @@
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { UnrecoverableError, Worker } from 'bullmq';
 import { createReadStream, createWriteStream } from 'fs';
-import { mkdtemp, rm } from 'fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { pipeline } from 'stream/promises';
 import { Readable } from 'stream';
-import { AudioRejectedError, processAudio } from './processor';
+import { AudioRejectedError, processAudio, segmentAudio } from './processor';
 
 /** Contrato con la API (apps/api/src/audio/audio.constants.ts). */
 export const QUEUE = 'audio-process';
-export interface AudioJob { assetId: string; rawKey: string; outKey: string; maxSeconds: number }
-export interface AudioJobResult { key: string; durationMs: number; waveform: number[] }
+export interface AudioJob { assetId: string; rawKey: string; outKey: string; maxSeconds: number; segment?: boolean }
+export interface AudioJobResult { key: string; durationMs: number; waveform: number[]; segmentsMs?: number[] }
 
 const env = (k: string, d?: string) => {
   const v = process.env[k] ?? d;
@@ -28,7 +28,7 @@ const s3 = new S3Client({
 });
 
 async function handle(job: { data: AudioJob }): Promise<AudioJobResult> {
-  const { rawKey, outKey, maxSeconds } = job.data;
+  const { rawKey, outKey, maxSeconds, segment } = job.data;
   const dir = await mkdtemp(join(tmpdir(), 'voist-'));
   const input = join(dir, 'in');
   const output = join(dir, 'out.m4a');
@@ -46,7 +46,20 @@ async function handle(job: { data: AudioJob }): Promise<AudioJobResult> {
     await s3.send(new PutObjectCommand({
       Bucket: bucket, Key: outKey, Body: createReadStream(output), ContentType: 'audio/mp4',
     }));
-    return { key: outKey, ...res };
+    let segmentsMs: number[] | undefined;
+    if (segment) {
+      // Fragmentos para OneListen: `<clave sin extensión>/seg_NNN.ts`.
+      const segDir = join(dir, 'segs');
+      await mkdir(segDir);
+      segmentsMs = await segmentAudio(output, segDir);
+      const prefix = outKey.replace(/\.m4a$/, '');
+      for (const f of (await readdir(segDir)).filter((n) => n.endsWith('.ts'))) {
+        await s3.send(new PutObjectCommand({
+          Bucket: bucket, Key: `${prefix}/${f}`, Body: createReadStream(join(segDir, f)), ContentType: 'video/mp2t',
+        }));
+      }
+    }
+    return { key: outKey, ...res, segmentsMs };
   } finally {
     // El original nunca se conserva, haya ido bien o mal.
     await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: rawKey })).catch(() => undefined);

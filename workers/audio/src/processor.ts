@@ -1,10 +1,36 @@
 import { spawn } from 'child_process';
+import { readFile } from 'fs/promises';
+import { join } from 'path';
 
 export const WAVEFORM_BARS = 64;
 
 export interface ProcessResult {
   durationMs: number;
   waveform: number[];
+}
+
+/** Duración objetivo de cada fragmento servido en OneListen (F06). */
+export const SEGMENT_SECONDS = 4;
+
+/** Duraciones (ms) de cada fragmento a partir de una lista de reproducción HLS. */
+export function parseSegmentDurations(m3u8: string): number[] {
+  return [...m3u8.matchAll(/#EXTINF:([\d.]+)/g)].map((m) => Math.round(Number(m[1]) * 1000));
+}
+
+/**
+ * Corta el audio ya procesado en fragmentos MPEG-TS/AAC de ~4 s (sin recodificar) dentro de outDir:
+ * seg_000.ts, seg_001.ts… Devuelve la duración de cada uno.
+ */
+export async function segmentAudio(input: string, outDir: string): Promise<number[]> {
+  const playlist = join(outDir, 'index.m3u8');
+  await run('ffmpeg', [
+    '-y', '-i', input, '-c', 'copy', '-f', 'hls', '-hls_time', String(SEGMENT_SECONDS), '-hls_list_size', '0',
+    '-hls_playlist_type', 'vod', '-hls_segment_type', 'mpegts',
+    '-hls_segment_filename', join(outDir, 'seg_%03d.ts'), playlist,
+  ]);
+  const durations = parseSegmentDurations(await readFile(playlist, 'utf8'));
+  if (durations.length === 0) throw new Error('No se generaron fragmentos');
+  return durations;
 }
 
 export class AudioRejectedError extends Error {}

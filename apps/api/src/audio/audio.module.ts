@@ -9,6 +9,6 @@ import { StorageService } from './storage.service';
   imports: [AuthModule],
   controllers: [AudioController],
   providers: [AudioService, AudioQueue, StorageService],
-  exports: [AudioService],
+  exports: [AudioService, StorageService],
 })
 export class AudioModule {}

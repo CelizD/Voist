@@ -2,8 +2,8 @@ import { AudioPurpose } from '@prisma/client';
 
 /** Contrato con workers/audio (src/main.ts). */
 export const AUDIO_QUEUE = 'audio-process';
-export interface AudioJob { assetId: string; rawKey: string; outKey: string; maxSeconds: number }
-export interface AudioJobResult { key: string; durationMs: number; waveform: number[] }
+export interface AudioJob { assetId: string; rawKey: string; outKey: string; maxSeconds: number; segment?: boolean }
+export interface AudioJobResult { key: string; durationMs: number; waveform: number[]; segmentsMs?: number[] }
 
 /** Límites iniciales del plan (pág. 49): configurables, no sagrados. */
 export const MAX_SECONDS: Record<AudioPurpose, number> = {

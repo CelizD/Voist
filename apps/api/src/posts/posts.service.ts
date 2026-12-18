@@ -67,6 +67,7 @@ export class PostsService {
           assetId: asset.id,
           audioKey: asset.key,
           durationMs: asset.durationMs,
+          segmentsMs: asset.segmentsMs,
           waveform: asset.waveform ?? undefined,
           status: ProcessingStatus.READY,
           title: dto.title,

@@ -61,9 +61,16 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [ ] Pendiente en el cliente: recorte de audio (F04.06), borradores locales con Drift (F04.08), botones de Google/Apple (requieren SDK nativo y tus credenciales), feed (F07), reproductor (F06)
 - Android: minSdk 24; `http://10.0.2.2` solo en debug (cleartext). iOS: `NSMicrophoneUsageDescription`. **No se ha compilado un APK/IPA ni probado en un dispositivo** (el CI hace format/analyze/test).
 
-## Siguiente
-F06 Reproducción y OneListen (URLs temporales, sesiones de escucha).
+## F06 Reproducción y OneListen (API + worker)
+- [x] `POST /v1/posts/:id/play`: autoriza con la misma regla de visibilidad que el resto; modo ilimitado → URL firmada de 5 min y alta en el historial (el contador sube una vez por persona); el autor siempre escucha sin límite
+- [x] OneListen impuesto en el servidor: máquina de estados ACTIVA ⇄ PAUSADA → CONSUMIDA | EXPIRADA, una sola sesión por (usuario, publicación) reservada con restricción única (10 peticiones simultáneas → 1 sesión); abrir la publicación no consume; el autoplay exige `confirmed`
+- [x] Entrega por fragmentos: el worker corta en MPEG-TS/AAC de ~4 s; la API sirve una lista HLS «viva» y cada fragmento por su cuenta (nunca una URL de S3), con credencial temporal ligada a sesión + usuario + dispositivo (clave distinta de la de acceso)
+- [x] Anti-descarga: se autoriza como máximo el fragmento en curso + 2 por delante del tiempo **medido por el servidor**; sin volver atrás; 429 `TOO_EARLY` si se adelanta
+- [x] Pausa, latidos, interrupción de red (sin latidos → pausa sin contar el silencio), reanudación en la misma sesión incluso desde otro dispositivo (solo si el anterior está en pausa), caducidad a los 120 s en pausa; consumo automático al cubrir la duración
+- [x] `GET /v1/posts/:id/listen-state`, `GET /v1/playback/history` (los consumidos conservan metadatos y salen `locked`)
+- [x] Pruebas: reloj (unitarias), 13 e2e en PostgreSQL real (incluye concurrencia y mutaciones comprobadas) y una e2e con worker + MinIO que valida que los bytes son AAC reproducible
+- [ ] Pendiente: reproductor en Flutter (just_audio, audio_service, controles de pantalla de bloqueo, modo manos libres, Bluetooth/llamadas), cola/siguiente-anterior y velocidades; no probado en dispositivo real. Límite conocido: no se puede impedir la grabación externa del audio.
+- [ ] Los audios publicados antes de F06 no tienen fragmentos (OneListen responde 422 `NOT_STREAMABLE`); no hay datos en producción todavía.
 
-## Decisiones abiertas del plan
-- Elegir nicho y región de lanzamiento antes de terminar la Fase 2.
-- Validar versiones de dependencias Flutter con pruebas en dispositivo físico.
+## Siguiente
+F07 Feed e inicio.

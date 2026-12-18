@@ -119,6 +119,45 @@ describe('pipeline de audio (API + Redis + S3 + worker + PostgreSQL)', () => {
     await api().get(`/v1/posts/${post.body.id}`).expect(200);
   });
 
+  it('OneListen de extremo a extremo: el worker fragmenta, la API entrega a ritmo real y los bytes son audio válido', async () => {
+    const res = await upload(sine('largo20.wav', 20), 'audio/wav', 'POST');
+    expect(res.status).toBe('READY');
+    const asset = await db.audioAsset.findUniqueOrThrow({ where: { id: res.id } });
+    expect(asset.segmentsMs.length).toBeGreaterThanOrEqual(5);
+    expect(Math.abs(asset.segmentsMs.reduce((a, b) => a + b, 0) - res.durationMs)).toBeLessThan(300);
+    const prefix = asset.key!.replace(/\.m4a$/, '');
+    expect(await exists(`${prefix}/seg_000.ts`)).toBeGreaterThan(0);
+    expect(await exists(`${prefix}/seg_004.ts`)).toBeGreaterThan(0);
+
+    const post = await api().post('/v1/posts').set({ Authorization: `Bearer ${token}` })
+      .send({ assetId: res.id, title: 'Una sola vez', listenMode: 'ONE_LISTEN' }).expect(201);
+    expect(JSON.stringify(post.body)).not.toMatch(/segmentsMs|audio\//);
+
+    const reg = await api().post('/v1/auth/register')
+      .send({ email: 'oyente@test.com', username: 'oyente', password: 'secreto123', acceptTerms: true }).expect(201);
+    const played = await api().post(`/v1/posts/${post.body.id}/play`)
+      .set({ Authorization: `Bearer ${reg.body.accessToken}` }).send({ deviceId: 'device-pipeline' }).expect(200);
+    expect(played.body.mode).toBe('ONE_LISTEN');
+
+    const playlist = await api().get(played.body.playlistUrl).expect(200);
+    expect(playlist.text).toContain('seg/0.ts');
+    expect(playlist.text).not.toContain('seg/3.ts');
+    const base = played.body.playlistUrl.replace('index.m3u8', '');
+    const lt: string = played.body.playlistUrl.split('?t=')[1];
+    const seg = await api().get(`${base.split('?')[0]}seg/0.ts?t=${lt}`).buffer(true).parse((r, cb) => {
+      const chunks: Buffer[] = [];
+      r.on('data', (c: Buffer) => chunks.push(c));
+      r.on('end', () => cb(null, Buffer.concat(chunks)));
+    }).expect(200);
+    const f = join(dir, 'seg0.ts');
+    writeFileSync(f, seg.body as Buffer);
+    const probe = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_name:format=duration', '-of', 'csv=p=0', f]).toString();
+    expect(probe).toContain('aac');
+    expect(Number(probe.trim().split('\n').pop())).toBeGreaterThan(3.5);
+    // Descargar el final de golpe no funciona.
+    await api().get(`${base.split('?')[0]}seg/4.ts?t=${lt}`).expect(429);
+  });
+
   it('rechaza un archivo que no es audio (FAILED, sin reintentos) y borra el original', async () => {
     const f = join(dir, 'falso.wav');
     writeFileSync(f, 'esto no es audio '.repeat(50));

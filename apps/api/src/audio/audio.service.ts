@@ -56,6 +56,8 @@ export class AudioService implements OnModuleInit {
       rawKey: asset.rawKey,
       outKey: `audio/${ownerId}/${id}.m4a`,
       maxSeconds: MAX_SECONDS[asset.purpose],
+      // Solo las publicaciones se sirven por fragmentos (OneListen, F06).
+      ...(asset.purpose === 'POST' ? { segment: true } : {}),
     });
     return this.view(updated);
   }
@@ -67,7 +69,7 @@ export class AudioService implements OnModuleInit {
   async applyResult(assetId: string, r: AudioJobResult) {
     await this.prisma.audioAsset.updateMany({
       where: { id: assetId },
-      data: { status: ProcessingStatus.READY, key: r.key, durationMs: r.durationMs, waveform: r.waveform, error: null },
+      data: { status: ProcessingStatus.READY, key: r.key, durationMs: r.durationMs, waveform: r.waveform, segmentsMs: r.segmentsMs ?? [], error: null },
     });
   }
 
