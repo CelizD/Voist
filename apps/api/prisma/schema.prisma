@@ -63,6 +63,9 @@ model User {
   playHistory        PlayHistory[]
   likes              Like[]
   replies            Reply[]
+  notifications      Notification[]      @relation("notifRecipient")
+  notificationsMade  Notification[]      @relation("notifActor")
+  pushDevices        PushDevice[]
   audioAssets        AudioAsset[]
   identities         AuthIdentity[]
   closeCircle        CloseFriend[]       @relation("circleOwner")
@@ -125,6 +128,7 @@ model Post {
   playHistory    PlayHistory[]
   likes          Like[]
   replies        Reply[]
+  notifications  Notification[]
   asset          AudioAsset?      @relation(fields: [assetId], references: [id])
 
   @@index([authorId, createdAt])
@@ -221,24 +225,24 @@ enum AudioPurpose {
 }
 
 model AudioAsset {
-  id         String           @id @default(uuid())
-  ownerId    String
-  purpose    AudioPurpose
-  status     ProcessingStatus @default(UPLOADING)
-  rawKey     String
-  key        String?
-  sizeBytes  Int?
-  durationMs Int?
-  waveform   Json?
-  segmentsMs Int[]            @default([])
+  id          String           @id @default(uuid())
+  ownerId     String
+  purpose     AudioPurpose
+  status      ProcessingStatus @default(UPLOADING)
+  rawKey      String
+  key         String?
+  sizeBytes   Int?
+  durationMs  Int?
+  waveform    Json?
+  segmentsMs  Int[]            @default([])
   // Recorte pedido por la app (el worker lo aplica; el original no se conserva).
   trimStartMs Int?
   trimEndMs   Int?
-  error      String?
-  createdAt  DateTime         @default(now())
-  owner      User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
-  post       Post?
-  reply      Reply?
+  error       String?
+  createdAt   DateTime         @default(now())
+  owner       User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  post        Post?
+  reply       Reply?
 
   @@index([ownerId, createdAt])
 }
@@ -301,4 +305,50 @@ model Reply {
 
   @@index([postId, createdAt])
   @@index([authorId, createdAt])
+}
+
+enum NotificationType {
+  FOLLOW
+  FOLLOW_REQUEST
+  FOLLOW_ACCEPTED
+  LIKE
+  REPLY
+}
+
+// Aviso dentro de la app. `dedupeKey` evita repetirlo (p. ej. quitar y volver a dar me gusta).
+model Notification {
+  id        String           @id @default(uuid())
+  userId    String // destinatario
+  actorId   String // quien hizo la acción
+  type      NotificationType
+  postId    String?
+  replyId   String?
+  dedupeKey String
+  createdAt DateTime         @default(now())
+  readAt    DateTime?
+  user      User             @relation("notifRecipient", fields: [userId], references: [id], onDelete: Cascade)
+  actor     User             @relation("notifActor", fields: [actorId], references: [id], onDelete: Cascade)
+  post      Post?            @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, dedupeKey])
+  @@index([userId, createdAt])
+  @@index([userId, readAt])
+}
+
+enum PushPlatform {
+  ANDROID
+  IOS
+}
+
+// Token de notificaciones push de un dispositivo (FCM/APNs). Un token pertenece a una sola persona.
+model PushDevice {
+  id         String       @id @default(uuid())
+  userId     String
+  token      String       @unique
+  platform   PushPlatform
+  createdAt  DateTime     @default(now())
+  lastSeenAt DateTime     @default(now())
+  user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
 }

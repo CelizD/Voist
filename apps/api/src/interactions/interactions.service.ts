@@ -3,6 +3,7 @@ import {
 } from '@nestjs/common';
 import { Prisma, ProcessingStatus } from '@prisma/client';
 import { StorageService } from '../audio/storage.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PostsService } from '../posts/posts.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -17,6 +18,7 @@ export class InteractionsService {
     private readonly prisma: PrismaService,
     private readonly posts: PostsService,
     private readonly storage: StorageService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   /** Publicación que esta persona puede ver (misma regla única de visibilidad), o 404. */
@@ -30,14 +32,15 @@ export class InteractionsService {
 
   /** Idempotente y a prueba de dobles toques simultáneos: el contador solo sube si el like se creó de verdad. */
   async like(userId: string, postId: string) {
-    await this.visiblePost(userId, postId);
-    const likes = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.like.createMany({ data: [{ userId, postId }], skipDuplicates: true });
-      const post = created.count === 1
+    const target = await this.visiblePost(userId, postId);
+    const { likes, created } = await this.prisma.$transaction(async (tx) => {
+      const made = await tx.like.createMany({ data: [{ userId, postId }], skipDuplicates: true });
+      const post = made.count === 1
         ? await tx.post.update({ where: { id: postId }, data: { likeCount: { increment: 1 } }, select: { likeCount: true } })
         : await tx.post.findUniqueOrThrow({ where: { id: postId }, select: { likeCount: true } });
-      return post.likeCount;
+      return { likes: post.likeCount, created: made.count === 1 };
     });
+    if (created) await this.notifications.notify({ userId: target.authorId, actorId: userId, type: 'LIKE', postId });
     return { liked: true, likes };
   }
 
@@ -103,6 +106,7 @@ export class InteractionsService {
         await tx.post.update({ where: { id: post.id }, data: { replyCount: { increment: 1 } } });
         return r;
       });
+      await this.notifications.notify({ userId: post.authorId, actorId: authorId, type: 'REPLY', postId: post.id, replyId: reply.id });
       return this.replyView(reply);
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new ConflictException('Ese audio ya es una respuesta');

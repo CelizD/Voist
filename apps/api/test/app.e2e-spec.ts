@@ -848,4 +848,147 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(cold.id).toBeDefined();
     });
   });
+
+  describe('notificaciones (F09)', () => {
+    let n = 0;
+    const mkPost = (authorKey: string, over: Record<string, unknown> = {}) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `n${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/n${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000], ...over,
+        } as any,
+      });
+    const inbox = async (as: string, q = '') => (await api().get(`/v1/notifications${q}`).set(auth(as)).expect(200)).body;
+    const unread = async (as: string) => (await api().get('/v1/notifications/unread-count').set(auth(as)).expect(200)).body.count;
+    const types = async (as: string) => (await inbox(as)).items.map((i: any) => i.type);
+
+    beforeAll(async () => {
+      for (const u of ['sol', 'tito', 'uma', 'vera']) await seedUser(u);
+    });
+
+    it('requiere sesión', async () => {
+      await api().get('/v1/notifications').expect(401);
+      await api().get('/v1/notifications/unread-count').expect(401);
+      await api().post('/v1/notifications/read').expect(401);
+    });
+
+    it('seguir avisa una sola vez aunque se deje de seguir y se vuelva a seguir; seguirse a uno mismo no avisa', async () => {
+      await api().post('/v1/users/sol/follow').set(auth('tito')).expect(200);
+      await api().delete('/v1/users/sol/follow').set(auth('tito')).expect(204);
+      await api().post('/v1/users/sol/follow').set(auth('tito')).expect(200);
+      const items = (await inbox('sol')).items;
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ type: 'FOLLOW', read: false, actor: { username: 'tito' } });
+      await api().post('/v1/users/sol/follow').set(auth('sol')).expect(400);
+      expect(await db.notification.count({ where: { actorId: ids.sol, userId: ids.sol } })).toBe(0);
+    });
+
+    it('cuenta privada: la solicitud avisa y aceptarla avisa a quien la envió', async () => {
+      await api().patch('/v1/users/me').set(auth('uma')).send({ isPrivate: true }).expect(200);
+      await api().post('/v1/users/uma/follow').set(auth('vera')).expect(200);
+      expect(await types('uma')).toEqual(['FOLLOW_REQUEST']);
+      await api().post(`/v1/users/me/follow-requests/${ids.vera}/accept`).set(auth('uma')).expect(204);
+      expect(await types('vera')).toEqual(['FOLLOW_ACCEPTED']);
+    });
+
+    it('me gusta: avisa a la autora con el título, una vez; no avisa si es propio', async () => {
+      const p = await mkPost('sol');
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('tito')).expect(200);
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('tito')).expect(200); // repetido
+      await api().delete(`/v1/posts/${p.id}/like`).set(auth('tito')).expect(200);
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('tito')).expect(200); // volver a dar
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('sol')).expect(200); // el propio
+      const likes = (await inbox('sol')).items.filter((i: any) => i.type === 'LIKE');
+      expect(likes).toHaveLength(1);
+      expect(likes[0]).toMatchObject({ postId: p.id, postTitle: p.title, actor: { username: 'tito' } });
+    });
+
+    it('respuesta de voz: avisa a la autora de la publicación con el id de la respuesta', async () => {
+      const p = await mkPost('sol');
+      const a = await asset(ids.uma, { purpose: 'REPLY', durationMs: 4000 });
+      const r = await api().post(`/v1/posts/${p.id}/replies`).set(auth('uma')).send({ assetId: a.id }).expect(201);
+      const reply = (await inbox('sol')).items.find((i: any) => i.type === 'REPLY');
+      expect(reply).toMatchObject({ postId: p.id, replyId: r.body.id, actor: { username: 'uma' } });
+    });
+
+    it('paginación con cursor, contador de no leídas y marcar como leídas (solo las propias)', async () => {
+      const p = await mkPost('vera');
+      for (const u of ['sol', 'tito', 'uma']) await api().post(`/v1/posts/${p.id}/like`).set(auth(u)).expect(200);
+      expect(await unread('vera')).toBe(4); // FOLLOW_ACCEPTED no, ese fue a vera: 1 + 3 likes
+      const first = await inbox('vera', '?limit=2');
+      expect(first.items).toHaveLength(2);
+      const second = await inbox('vera', `?limit=2&cursor=${first.nextCursor}`);
+      expect(second.items).toHaveLength(2);
+      expect(second.nextCursor).toBeNull();
+      const all = [...first.items, ...second.items].map((i: any) => i.id);
+      expect(new Set(all).size).toBe(4); // sin repetidos
+
+      // Otra persona no puede marcar los avisos ajenos.
+      await api().post('/v1/notifications/read').set(auth('tito')).send({ ids: [all[0]] }).expect(204);
+      expect(await unread('vera')).toBe(4);
+      await api().post('/v1/notifications/read').set(auth('vera')).send({ ids: [all[0]] }).expect(204);
+      expect(await unread('vera')).toBe(3);
+      await api().post('/v1/notifications/read').set(auth('vera')).send({}).expect(204);
+      expect(await unread('vera')).toBe(0);
+      expect((await inbox('vera')).items.every((i: any) => i.read)).toBe(true);
+      await api().post('/v1/notifications/read').set(auth('vera')).send({ ids: ['no-es-uuid'] }).expect(400);
+    });
+
+    it('no avisa a quien bloqueó o silenció a esa persona, y oculta lo anterior si luego la bloquea', async () => {
+      const p = await mkPost('tito');
+      // tito silencia a vera: sus me gusta ya no le llegan.
+      await api().post('/v1/users/vera/mute').set(auth('tito')).expect(204);
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('vera')).expect(200);
+      expect((await inbox('tito')).items.filter((i: any) => i.postId === p.id)).toHaveLength(0);
+      // uma da me gusta (llega) y luego tito la bloquea: desaparece de su bandeja y del contador.
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('uma')).expect(200);
+      expect((await inbox('tito')).items.filter((i: any) => i.postId === p.id)).toHaveLength(1);
+      const before = await unread('tito');
+      await api().post('/v1/users/uma/block').set(auth('tito')).expect(204);
+      expect((await inbox('tito')).items.filter((i: any) => i.postId === p.id)).toHaveLength(0);
+      expect(await unread('tito')).toBe(before - 1);
+      // Y bloqueada, ya no se le crean avisos nuevos.
+      const q = await mkPost('tito');
+      await api().post(`/v1/posts/${q.id}/like`).set(auth('uma')).expect(404);
+      expect(await db.notification.count({ where: { postId: q.id } })).toBe(0);
+    });
+
+    it('un aviso de una publicación borrada deja de mostrarse', async () => {
+      const p = await mkPost('sol');
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('uma')).expect(200);
+      expect((await inbox('sol')).items.some((i: any) => i.postId === p.id)).toBe(true);
+      await db.post.update({ where: { id: p.id }, data: { deletedAt: new Date() } });
+      expect((await inbox('sol')).items.some((i: any) => i.postId === p.id)).toBe(false);
+    });
+
+    describe('dispositivos push', () => {
+      const tokenA = 'a'.repeat(40);
+      it('registrar, cambiar de dueño, borrar y validar', async () => {
+        await api().post('/v1/notifications/devices').send({ token: tokenA, platform: 'ANDROID' }).expect(401);
+        await api().post('/v1/notifications/devices').set(auth('sol')).send({ token: 'corto', platform: 'ANDROID' }).expect(400);
+        await api().post('/v1/notifications/devices').set(auth('sol')).send({ token: tokenA, platform: 'WINDOWS' }).expect(400);
+        await api().post('/v1/notifications/devices').set(auth('sol')).send({ token: tokenA, platform: 'ANDROID' }).expect(204);
+        await api().post('/v1/notifications/devices').set(auth('sol')).send({ token: tokenA, platform: 'ANDROID' }).expect(204); // idempotente
+        expect(await db.pushDevice.count({ where: { token: tokenA } })).toBe(1);
+        // Otra persona inicia sesión en el mismo dispositivo: el token pasa a ella.
+        await api().post('/v1/notifications/devices').set(auth('tito')).send({ token: tokenA, platform: 'ANDROID' }).expect(204);
+        expect((await db.pushDevice.findUniqueOrThrow({ where: { token: tokenA } })).userId).toBe(ids.tito);
+        // Quien no es dueño no puede borrarlo.
+        await api().delete(`/v1/notifications/devices?token=${tokenA}`).set(auth('sol')).expect(204);
+        expect(await db.pushDevice.count({ where: { token: tokenA } })).toBe(1);
+        await api().delete(`/v1/notifications/devices?token=${tokenA}`).set(auth('tito')).expect(204);
+        expect(await db.pushDevice.count({ where: { token: tokenA } })).toBe(0);
+      });
+
+      it('conserva como máximo 10 dispositivos por persona (los más recientes)', async () => {
+        for (let i = 0; i < 12; i++) {
+          await api().post('/v1/notifications/devices').set(auth('vera'))
+            .send({ token: `dev-${String(i).padStart(2, '0')}-${'x'.repeat(30)}`, platform: 'IOS' }).expect(204);
+        }
+        expect(await db.pushDevice.count({ where: { userId: ids.vera } })).toBe(10);
+        expect(await db.pushDevice.count({ where: { token: { startsWith: 'dev-11' } } })).toBe(1);
+        expect(await db.pushDevice.count({ where: { token: { startsWith: 'dev-00' } } })).toBe(0);
+      });
+    });
+  });
 });

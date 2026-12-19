@@ -118,6 +118,7 @@ String formatDuration(Duration d) {
 }
 
 abstract class PostsRepository {
+  Future<Post> get(String id);
   Future<PostPage> listByUser(String username, {String? cursor});
   Future<Post> create({
     required String assetId,

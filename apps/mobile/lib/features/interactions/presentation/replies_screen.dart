@@ -10,6 +10,7 @@ import '../../auth/presentation/auth_controller.dart';
 import '../../playback/data/audio_engine.dart';
 import '../../playback/presentation/player_controller.dart'
     show activePostProvider;
+import '../../posts/data/posts_repository_impl.dart';
 import '../../posts/data/upload_service.dart';
 import '../../posts/domain/post.dart';
 import '../../recorder/data/recorder_service.dart';
@@ -49,6 +50,43 @@ class RepliesController
       state = AsyncData(ReplyPage(
           cur.items.where((x) => x.id != r.id).toList(), cur.nextCursor));
     }
+  }
+}
+
+/// Abre las respuestas de una publicación a partir de su id (p. ej. desde un aviso).
+final postByIdProvider = FutureProvider.autoDispose.family<Post, String>(
+    (ref, id) => ref.watch(postsRepositoryProvider).get(id));
+
+class RepliesLoader extends ConsumerWidget {
+  const RepliesLoader({super.key, required this.postId});
+
+  final String postId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = ref.watch(postByIdProvider(postId));
+    return p.when(
+      data: (post) => RepliesScreen(post: post),
+      loading: () => Scaffold(
+          appBar: AppBar(),
+          body: const Center(child: CircularProgressIndicator())),
+      error: (e, _) => Scaffold(
+        appBar: AppBar(),
+        body: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(
+                e is ApiException && e.status == 404
+                    ? 'Esta publicación ya no está disponible'
+                    : '$e',
+                key: const Key('post-error')),
+            TextButton(
+                key: const Key('post-retry'),
+                onPressed: () => ref.invalidate(postByIdProvider(postId)),
+                child: const Text('Reintentar')),
+          ]),
+        ),
+      ),
+    );
   }
 }
 

@@ -1,0 +1,103 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../playback/data/history_repository.dart' show timeAgo;
+import '../domain/notifications.dart';
+import 'notifications_providers.dart';
+
+class NotificationsScreen extends ConsumerStatefulWidget {
+  const NotificationsScreen({super.key});
+
+  @override
+  ConsumerState<NotificationsScreen> createState() =>
+      _NotificationsScreenState();
+}
+
+class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
+  bool _marked = false;
+
+  IconData _icon(NotificationKind k) => switch (k) {
+        NotificationKind.follow => Icons.person_add_alt,
+        NotificationKind.followRequest => Icons.person_add_alt_1,
+        NotificationKind.followAccepted => Icons.how_to_reg,
+        NotificationKind.like => Icons.favorite,
+        NotificationKind.reply => Icons.mic,
+        NotificationKind.unknown => Icons.notifications,
+      };
+
+  void _open(AppNotification n) {
+    if (n.opensPost) {
+      context.push('/p/${n.postId}/replies');
+    } else {
+      context.push('/u/${n.actorUsername}');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = ref.watch(notificationsProvider);
+    // Primera carga lista: se marcan como leídas (la lista sigue mostrando cuáles eran nuevas).
+    if (!_marked && s.hasValue) {
+      _marked = true;
+      Future.microtask(
+          () => ref.read(notificationsProvider.notifier).markAllRead());
+    }
+    return Scaffold(
+      appBar: AppBar(title: const Text('Avisos')),
+      body: s.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (e, _) => Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('$e', key: const Key('notif-error')),
+            TextButton(
+                key: const Key('notif-retry'),
+                onPressed: () => ref.invalidate(notificationsProvider),
+                child: const Text('Reintentar')),
+          ]),
+        ),
+        data: (page) {
+          if (page.items.isEmpty) {
+            return const Center(
+                child: Text('Aún no tienes avisos', key: Key('notif-empty')));
+          }
+          return RefreshIndicator(
+            onRefresh: () async {
+              _marked = false;
+              ref.invalidate(notificationsProvider);
+              await ref.read(notificationsProvider.future);
+            },
+            child: ListView.builder(
+              itemCount: page.items.length + (page.nextCursor != null ? 1 : 0),
+              itemBuilder: (context, i) {
+                if (i == page.items.length) {
+                  return TextButton(
+                    key: const Key('notif-more'),
+                    onPressed:
+                        ref.read(notificationsProvider.notifier).loadMore,
+                    child: const Text('Cargar más'),
+                  );
+                }
+                final n = page.items[i];
+                return ListTile(
+                  key: Key('notif-${n.id}'),
+                  leading: CircleAvatar(child: Icon(_icon(n.kind))),
+                  title: Text(n.text,
+                      style: n.read
+                          ? null
+                          : const TextStyle(fontWeight: FontWeight.w700)),
+                  subtitle: Text(timeAgo(n.createdAt)),
+                  trailing: n.read
+                      ? null
+                      : const Icon(Icons.circle,
+                          size: 10, key: Key('unread-dot')),
+                  onTap: () => _open(n),
+                );
+              },
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

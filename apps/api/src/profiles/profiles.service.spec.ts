@@ -20,7 +20,8 @@ function setup() {
     presignGet: jest.fn().mockResolvedValue('https://s3/x?sig'), presignPut: jest.fn().mockResolvedValue('https://s3/put'),
     size: jest.fn(), getBuffer: jest.fn(), remove: jest.fn().mockResolvedValue(undefined),
   };
-  return { prisma, storage, svc: new ProfilesService(prisma, storage) };
+  const notifications: any = { notify: jest.fn().mockResolvedValue(undefined) };
+  return { prisma, storage, notifications, svc: new ProfilesService(prisma, storage, notifications) };
 }
 
 describe('ProfilesService', () => {

@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../notifications/presentation/notifications_providers.dart';
 import '../../playback/data/announcer.dart';
 import '../../posts/domain/post.dart';
 import '../../profile/presentation/profile_screen.dart' show PostTile;
@@ -15,6 +16,7 @@ class HomeScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final handsFree = ref.watch(handsFreeProvider);
+    final unread = ref.watch(unreadCountProvider).valueOrNull ?? 0;
     return DefaultTabController(
       length: 2,
       child: Scaffold(
@@ -35,6 +37,20 @@ class HomeScreen extends ConsumerWidget {
                     content: Text(handsFree
                         ? 'Manos libres desactivado'
                         : 'Manos libres: seguirá la lista solo y dirá cada audio')));
+              },
+            ),
+            IconButton(
+              key: const Key('open-notifications'),
+              tooltip: 'Avisos',
+              icon: Badge(
+                isLabelVisible: unread > 0,
+                label: Text(unread > 99 ? '99+' : '$unread',
+                    key: const Key('unread-badge')),
+                child: const Icon(Icons.notifications_none),
+              ),
+              onPressed: () async {
+                await context.push('/notifications');
+                ref.invalidate(unreadCountProvider);
               },
             ),
             IconButton(

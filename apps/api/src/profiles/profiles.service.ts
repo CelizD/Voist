@@ -4,6 +4,7 @@ import {
 import { FollowStatus, Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { StorageService } from '../audio/storage.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { AVATAR_MAX_BYTES, AVATAR_TYPES, PROFILE_MEDIA_TTL_S, sniffImage } from './avatar';
 import { UpdateProfileDto } from './dto/profiles.dto';
@@ -18,7 +19,11 @@ const clampLimit = (n?: number) => Math.min(Math.max(n ?? 20, 1), 50);
 
 @Injectable()
 export class ProfilesService {
-  constructor(private readonly prisma: PrismaService, private readonly storage: StorageService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly storage: StorageService,
+    private readonly notifications: NotificationsService,
+  ) {}
 
   private async findByUsername(username: string) {
     const user = await this.prisma.user.findFirst({
@@ -165,6 +170,9 @@ export class ProfilesService {
     const existing = await this.prisma.follow.findUnique({ where });
     if (existing) return { status: existing.status };
     await this.prisma.follow.create({ data: { followerId: viewerId, followingId: target.id, status } });
+    await this.notifications.notify({
+      userId: target.id, actorId: viewerId, type: status === FollowStatus.PENDING ? 'FOLLOW_REQUEST' : 'FOLLOW',
+    });
     return { status };
   }
 
@@ -185,8 +193,10 @@ export class ProfilesService {
     const where = { followerId_followingId: { followerId, followingId: userId } };
     const req = await this.prisma.follow.findUnique({ where });
     if (!req || req.status !== FollowStatus.PENDING) throw new NotFoundException('Solicitud no encontrada');
-    if (accept) await this.prisma.follow.update({ where, data: { status: FollowStatus.ACCEPTED } });
-    else await this.prisma.follow.delete({ where });
+    if (accept) {
+      await this.prisma.follow.update({ where, data: { status: FollowStatus.ACCEPTED } });
+      await this.notifications.notify({ userId: followerId, actorId: userId, type: 'FOLLOW_ACCEPTED' });
+    } else await this.prisma.follow.delete({ where });
   }
 
   /** Solo el dueño o sus seguidores aceptados ven las listas de un perfil privado. */

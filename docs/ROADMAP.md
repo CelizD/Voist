@@ -139,5 +139,12 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Pruebas: 10 e2e nuevas en PostgreSQL real (mutaciones comprobadas en contador de likes y permiso de borrado) y 12 de Flutter (86 en total)
 - [ ] Pendiente: hilos (respuestas a respuestas), likes en respuestas, notificaciones, límites anti-abuso más finos, reportar/moderar (F-moderación). Las respuestas son siempre de escucha ilimitada y se oyen con URL firmada (sin OneListen). No pude releer las páginas de F08 del plan: conviene revisarlo contra él.
 
+## F09 Notificaciones
+- [x] Modelo `Notification` (migración 0009) con clave de deduplicación: seguir, solicitud, solicitud aceptada, me gusta (una por persona y publicación) y respuesta; nunca a uno mismo, ni con bloqueos en ningún sentido, ni de personas silenciadas
+- [x] `GET /v1/notifications` (cursor; oculta actores borrados/bloqueados y publicaciones que ya no se ven), `GET /unread-count`, `POST /read` (solo las propias), dispositivos push `POST/DELETE /notifications/devices` (máx. 10 por persona; un token cambia de dueño si otra cuenta inicia sesión en el mismo móvil)
+- [x] Envío push por FCM HTTP v1 (`FCM_SERVICE_ACCOUNT_JSON`), con token cacheado y borrado de tokens inválidos; sin configurar no hace nada. Probado contra un servidor FCM simulado, no contra Google
+- [x] Cliente: campana con insignia en Inicio (consulta cada minuto), pantalla de avisos (marca leído al abrir, paginada), toque → perfil o respuestas de la publicación (`GET /posts/:id`), registro/baja del token push según la sesión
+- [ ] Pendiente: el origen real del token (`firebase_messaging`) necesita `google-services.json` / clave APNs que no tengo; hoy `NoPushTokenSource` no registra nada. Permiso POST_NOTIFICATIONS en Android 13+. Diseñado sin poder releer el PDF.
+
 ## Siguiente
-F09 según el plan (notificaciones / chats).
+F09 parte 2: chats de voz.

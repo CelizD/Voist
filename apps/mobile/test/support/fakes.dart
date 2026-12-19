@@ -203,6 +203,16 @@ class FakePostsRepository implements PostsRepository {
   final List<Map<String, Object?>> created = [];
   final List<String?> cursors = [];
 
+  Object? getError;
+  final List<String> gets = [];
+
+  @override
+  Future<Post> get(String id) async {
+    gets.add(id);
+    if (getError != null) throw getError!;
+    return Post.fromJson({...postJson(), 'id': id});
+  }
+
   @override
   Future<PostPage> listByUser(String username, {String? cursor}) async {
     cursors.add(cursor);

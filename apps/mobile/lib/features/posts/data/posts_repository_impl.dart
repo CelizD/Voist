@@ -14,6 +14,16 @@ class PostsRepositoryImpl implements PostsRepository {
   final Dio _dio;
 
   @override
+  Future<Post> get(String id) async {
+    try {
+      final res = await _dio.get<Map<String, dynamic>>('/posts/$id');
+      return Post.fromJson(res.data!);
+    } catch (e) {
+      throw toApiException(e);
+    }
+  }
+
+  @override
   Future<PostPage> listByUser(String username, {String? cursor}) async {
     try {
       final res = await _dio.get<Map<String, dynamic>>(
