@@ -27,7 +27,7 @@
 - [x] F03.06 seguir/dejar de seguir · F03.07 solicitudes · F03.08 perfiles públicos y privados
 - [x] F03.09 listas de seguidores y seguidos (paginadas por cursor)
 - [x] F03.10 bloqueo y silencio · F03.11 búsqueda · F03.12 sugerencias · F03.13 enlace compartible
-- [ ] Pendiente: el silencio se aplicará en el feed (F07); la pantalla de perfil en Flutter.
+- [x] El silencio se aplica en el feed (F07) y la pantalla de perfil en Flutter está hecha.
 
 ## F04 Motor de audio (backend)
 Flujo: la app pide URL firmada (`POST /v1/audio/uploads`) → sube directo al bucket privado → `POST /v1/audio/uploads/:id/complete` → cola BullMQ → worker FFmpeg → `GET /v1/audio/:id` (estado, duración, waveform).
@@ -37,7 +37,7 @@ Flujo: la app pide URL firmada (`POST /v1/audio/uploads`) → sube directo al bu
 - [x] F04.14 almacenamiento privado (el original se borra siempre)
 - [x] Límites del plan: post 5 min, respuesta 2, mensaje 5, bio de voz 30 s
 - [x] F04.06 recorte y F04.08 borradores (ver «Recorte y borradores» abajo); el resto del cliente de F04 ya estaba hecho
-- [ ] Pendiente: probar el flujo completo contra MinIO y PostgreSQL reales; asociar `AudioAsset` a publicaciones (F05) y a `voiceBioKey` (F03.05).
+- [x] Flujo completo probado contra S3 (MinIO en CI) y PostgreSQL reales (`pipeline`); los audios ya se asocian a publicaciones (F05) y a la bio de voz (F03.05).
 
 ## F05 Publicaciones de voz (API)
 Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca recibe `audioKey`.
@@ -58,7 +58,7 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Perfil propio y ajeno: seguir/solicitar, editar, publicaciones paginadas con onda
 - [x] Grabadora (F04.01–.05, .07, .15 parcial): permiso, onda en vivo, pausa/reanudar, límite de 5 min, vista previa, repetir
 - [x] Publicar (F05): título, descripción, categoría, audiencia, OneListen; subida con progreso, sondeo del procesamiento, reintento sin volver a subir
-- [ ] Pendiente en el cliente: botones de Google/Apple (requieren SDK nativo y tus credenciales), feed (F07), reproductor (F06)
+- [x] Cliente: feed (F07), reproductor (F06) y botones de Google/Apple hechos (estos últimos necesitan tus credenciales; ver «Google y Apple en el cliente»).
 - Android: minSdk 24; `http://10.0.2.2` solo en debug (cleartext). iOS: `NSMicrophoneUsageDescription`. **No se ha compilado un APK/IPA ni probado en un dispositivo** (el CI hace format/analyze/test).
 
 ## Recorte y borradores (F04.06 / F04.08)
@@ -77,7 +77,7 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] `GET /v1/posts/:id/listen-state`, `GET /v1/playback/history` (los consumidos conservan metadatos y salen `locked`)
 - [x] Pruebas: reloj (unitarias), 13 e2e en PostgreSQL real (incluye concurrencia y mutaciones comprobadas) y una e2e con worker + MinIO que valida que los bytes son AAC reproducible
 - [x] Reproductor Flutter (`features/playback`): `PostPlayer` en cada publicación del perfil; ilimitado con velocidad (1/1.25/1.5/2×) y saltos ±10 s; OneListen con latidos, sin buscar ni cambiar velocidad, pausa/continuación sobre la misma sesión y bloqueo al terminar; una sola publicación suena a la vez; el audio solo se carga tras el permiso del servidor; pausa automática por auriculares/Bluetooth desconectados o llamada (`audio_session`); corte de red → pausa lista para continuar (15 pruebas nuevas, 65 en total)
-- [ ] Pendiente en el cliente: audio en segundo plano y controles de pantalla de bloqueo (`audio_service` + configuración nativa), cola/anterior-siguiente, modo manos libres con aviso hablado, pantalla de historial. Nada probado en un dispositivo real (HLS en ExoPlayer/AVPlayer, Bluetooth y llamadas solo están cubiertos a nivel de abstracción). Límite conocido: no se puede impedir la grabación externa del audio.
+- [x] Cliente: audio en segundo plano, cola anterior/siguiente, manos libres e historial hechos (ver sus secciones). [ ] Pendiente: nada probado en un dispositivo real (HLS en ExoPlayer/AVPlayer, Bluetooth y llamadas solo están cubiertos a nivel de abstracción). Límite conocido: no se puede impedir la grabación externa del audio.
 - [ ] Los audios publicados antes de F06 no tienen fragmentos (OneListen responde 422 `NOT_STREAMABLE`); no hay datos en producción todavía.
 
 ## F07 Feed e inicio
