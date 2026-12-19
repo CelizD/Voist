@@ -23,6 +23,8 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
   const api = () => request(app.getHttpServer());
   const tokens: Record<string, string> = {};
   const ids: Record<string, string> = {};
+  /** Almacenamiento simulado: lo «subido» por la app a una URL firmada. */
+  const objects = new Map<string, Buffer>();
   let signGoogle: (claims: Record<string, unknown>, sub?: string, aud?: string) => Promise<string>;
 
   const register = async (name: string) => {
@@ -66,8 +68,11 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       .overrideProvider(OIDC_VERIFIERS).useValue({ GOOGLE: google })
       // Sin S3: los fragmentos devuelven su propia clave, así se comprueba qué se entregó.
       .overrideProvider(StorageService).useValue({
-        getBuffer: async (key: string) => Buffer.from(`bytes:${key}`),
+        getBuffer: async (key: string) => objects.get(key) ?? Buffer.from(`bytes:${key}`),
         presignGet: async (key: string) => `https://s3.test/${key}?sig=1`,
+        presignPut: async (key: string) => `https://s3.test/put/${key}?sig=1`,
+        size: async (key: string) => objects.get(key)?.length ?? null,
+        remove: async (key: string) => { objects.delete(key); },
       }).compile();
     app = mod.createNestApplication();
     app.useGlobalPipes(new ValidationPipe({ transform: true, whitelist: true, forbidNonWhitelisted: true }));
@@ -272,9 +277,60 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       await api().patch('/v1/users/me').set(auth('bob')).send({ voiceBioAssetId: mine.id }).expect(200);
       const profile = await api().get('/v1/users/bob').expect(200);
       expect(profile.body.hasVoiceBio).toBe(true);
-      expect(JSON.stringify(profile.body)).not.toMatch(/voiceBioKey|avatarKey|audio\//);
+      expect(profile.body.voiceBio.url).toContain('?sig='); // URL firmada, nunca la clave
+      expect(profile.body.voiceBio.durationMs).toBe(mine.durationMs);
+      expect(JSON.stringify(profile.body)).not.toMatch(/voiceBioKey|avatarKey/);
       await api().patch('/v1/users/me').set(auth('bob')).send({ voiceBioAssetId: null }).expect(200);
-      expect((await api().get('/v1/users/bob')).body.hasVoiceBio).toBe(false);
+      const gone = (await api().get('/v1/users/bob')).body;
+      expect(gone.hasVoiceBio).toBe(false);
+      expect(gone.voiceBio).toBeNull();
+    });
+  });
+
+  describe('foto de perfil', () => {
+    const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40)]);
+    const startUpload = (who: string, contentType = 'image/png', sizeBytes = PNG.length) =>
+      api().post('/v1/users/me/avatar/upload-url').set(auth(who)).send({ contentType, sizeBytes });
+
+    it('subir, completar, verla en el perfil, reemplazarla y quitarla', async () => {
+      await api().post('/v1/users/me/avatar/upload-url').send({ contentType: 'image/png', sizeBytes: 10 }).expect(401);
+      const up = await startUpload('cami').expect(201);
+      expect(up.body.key).toMatch(new RegExp(`^avatars/${ids.cami}/`));
+      expect(up.body.uploadUrl).toContain(up.body.key);
+      // Sin subir el archivo todavía.
+      await api().post('/v1/users/me/avatar/complete').set(auth('cami')).send({ key: up.body.key }).expect(400);
+      objects.set(up.body.key, PNG);
+      const done = await api().post('/v1/users/me/avatar/complete').set(auth('cami')).send({ key: up.body.key }).expect(200);
+      expect(done.body.hasAvatar).toBe(true);
+      const profile = (await api().get('/v1/users/cami')).body;
+      expect(profile.hasAvatar).toBe(true);
+      expect(profile.avatarUrl).toContain('?sig=');
+      expect(JSON.stringify(profile)).not.toMatch(/avatarKey/);
+
+      // Reemplazar borra la anterior.
+      const up2 = await startUpload('cami').expect(201);
+      objects.set(up2.body.key, PNG);
+      await api().post('/v1/users/me/avatar/complete').set(auth('cami')).send({ key: up2.body.key }).expect(200);
+      expect(objects.has(up.body.key)).toBe(false);
+
+      await api().delete('/v1/users/me/avatar').set(auth('cami')).expect(204);
+      const after = (await api().get('/v1/users/cami')).body;
+      expect(after.hasAvatar).toBe(false);
+      expect(after.avatarUrl).toBeNull();
+      expect(objects.has(up2.body.key)).toBe(false);
+    });
+
+    it('rechaza formatos, tamaños, claves ajenas y archivos que no son imagen', async () => {
+      await startUpload('cami', 'image/gif').expect(400);
+      await startUpload('cami', 'image/png', 3 * 1024 * 1024).expect(400);
+      const mine = await startUpload('cami').expect(201);
+      // Una clave emitida a otra persona no sirve.
+      await api().post('/v1/users/me/avatar/complete').set(auth('bob')).send({ key: mine.body.key }).expect(400);
+      // Un .png que en realidad es otra cosa.
+      objects.set(mine.body.key, Buffer.from('<?php echo 1; ?>'));
+      await api().post('/v1/users/me/avatar/complete').set(auth('cami')).send({ key: mine.body.key }).expect(400);
+      expect(objects.has(mine.body.key)).toBe(false);
+      expect((await api().get('/v1/users/cami')).body.hasAvatar).toBe(false);
     });
   });
   describe('reproducción y OneListen (F06)', () => {

@@ -7,9 +7,12 @@ import '../../auth/presentation/auth_controller.dart';
 import '../../interactions/presentation/like_button.dart';
 import '../../playback/presentation/post_player.dart';
 import '../../posts/domain/post.dart';
+import '../data/avatar_picker.dart';
 import '../data/profile_repository_impl.dart';
 import '../domain/profile.dart';
+import 'profile_avatar.dart';
 import 'profile_providers.dart';
+import 'voice_bio_player.dart';
 
 /// Perfil propio (pestaña) o ajeno (`/u/:username`).
 class ProfileScreen extends ConsumerWidget {
@@ -89,11 +92,22 @@ class _Header extends ConsumerWidget {
       children: [
         Row(
           children: [
-            CircleAvatar(
-              radius: 32,
-              child: Text(profile.name.characters.first.toUpperCase(),
-                  style: theme.textTheme.headlineSmall),
-            ),
+            if (profile.isSelf)
+              InkWell(
+                key: const Key('avatar-edit'),
+                customBorder: const CircleBorder(),
+                onTap: () => _avatarMenu(context, ref),
+                child: Stack(
+                  alignment: Alignment.bottomRight,
+                  children: [
+                    ProfileAvatar(name: profile.name, url: profile.avatarUrl),
+                    const CircleAvatar(
+                        radius: 11, child: Icon(Icons.edit, size: 13)),
+                  ],
+                ),
+              )
+            else
+              ProfileAvatar(name: profile.name, url: profile.avatarUrl),
             const SizedBox(width: 16),
             Expanded(
               child: Column(
@@ -123,6 +137,32 @@ class _Header extends ConsumerWidget {
           const SizedBox(height: 8),
           Text(profile.bio!),
         ],
+        if (profile.voiceBio != null) ...[
+          const SizedBox(height: 12),
+          VoiceBioPlayer(profile: profile),
+        ],
+        if (profile.isSelf) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              TextButton.icon(
+                key: const Key('voice-bio-record'),
+                onPressed: () => context.push('/voice-bio/${profile.username}'),
+                icon: const Icon(Icons.mic_none),
+                label: Text(profile.hasVoiceBio
+                    ? 'Regrabar bio de voz'
+                    : 'Añadir bio de voz'),
+              ),
+              if (profile.hasVoiceBio)
+                IconButton(
+                  key: const Key('voice-bio-remove'),
+                  tooltip: 'Quitar bio de voz',
+                  onPressed: () => _removeVoiceBio(context, ref),
+                  icon: const Icon(Icons.delete_outline),
+                ),
+            ],
+          ),
+        ],
         const SizedBox(height: 12),
         if (profile.isSelf)
           OutlinedButton(
@@ -134,6 +174,69 @@ class _Header extends ConsumerWidget {
           _FollowButton(profile: profile),
       ],
     );
+  }
+
+  Future<void> _avatarMenu(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
+    void toast(String t) {
+      messenger
+        ..hideCurrentSnackBar() // el aviso nuevo no espera en cola tras «Subiendo foto…»
+        ..showSnackBar(SnackBar(content: Text(t)));
+    }
+
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (_) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              key: const Key('avatar-choose'),
+              leading: const Icon(Icons.photo_library_outlined),
+              title: const Text('Elegir foto'),
+              onTap: () => Navigator.pop(context, 'choose'),
+            ),
+            if (profile.hasAvatar)
+              ListTile(
+                key: const Key('avatar-remove'),
+                leading: const Icon(Icons.delete_outline),
+                title: const Text('Quitar foto'),
+                onTap: () => Navigator.pop(context, 'remove'),
+              ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+    final repo = ref.read(profileRepositoryProvider);
+    try {
+      if (choice == 'remove') {
+        await repo.removeAvatar();
+      } else {
+        final picked = await ref.read(avatarPickerProvider).pick();
+        if (picked == null) return;
+        if (picked.sizeBytes > avatarMaxBytes) {
+          toast('La foto no puede pasar de 2 MB');
+          return;
+        }
+        toast('Subiendo foto…');
+        await repo.uploadAvatar(picked.file, picked.contentType);
+      }
+      ref.invalidate(profileProvider(profile.username));
+    } catch (e) {
+      toast(toApiException(e).message);
+    }
+  }
+
+  Future<void> _removeVoiceBio(BuildContext context, WidgetRef ref) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref.read(profileRepositoryProvider).setVoiceBio(null);
+      ref.invalidate(profileProvider(profile.username));
+    } catch (e) {
+      messenger
+          .showSnackBar(SnackBar(content: Text(toApiException(e).message)));
+    }
   }
 
   Future<void> _edit(BuildContext context, WidgetRef ref) async {

@@ -207,4 +207,45 @@ describe('pipeline de audio (API + Redis + S3 + worker + PostgreSQL)', () => {
       .send({ purpose: 'POST', contentType: 'audio/wav', sizeBytes: 1000 }).expect(201);
     await api().post(`/v1/audio/uploads/${created.body.id}/complete`).set(auth).expect(400);
   });
+
+  it('perfil con almacenamiento real: foto (PUT firmado → complete → URL firmada) y bio de voz reproducible', async () => {
+    const auth = { Authorization: `Bearer ${token}` };
+    // Foto: un PNG válido mínimo (1×1).
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const up = await api().post('/v1/users/me/avatar/upload-url').set(auth)
+      .send({ contentType: 'image/png', sizeBytes: png.length }).expect(201);
+    const put = await fetch(up.body.uploadUrl, { method: 'PUT', headers: up.body.headers, body: png });
+    expect(put.status).toBe(200);
+    await api().post('/v1/users/me/avatar/complete').set(auth).send({ key: up.body.key }).expect(200);
+    const profile = await api().get('/v1/users/pipe').expect(200);
+    expect(profile.body.hasAvatar).toBe(true);
+    const img = await fetch(profile.body.avatarUrl);
+    expect(img.status).toBe(200);
+    expect(Buffer.from(await img.arrayBuffer()).equals(png)).toBe(true);
+
+    // Reemplazar la foto borra la anterior del almacenamiento.
+    const up2 = await api().post('/v1/users/me/avatar/upload-url').set(auth)
+      .send({ contentType: 'image/png', sizeBytes: png.length }).expect(201);
+    await fetch(up2.body.uploadUrl, { method: 'PUT', headers: up2.body.headers, body: png });
+    await api().post('/v1/users/me/avatar/complete').set(auth).send({ key: up2.body.key }).expect(200);
+    expect(await exists(up.body.key)).toBeNull();
+    // Un archivo que no es imagen se rechaza y no se conserva.
+    const bad = await api().post('/v1/users/me/avatar/upload-url').set(auth)
+      .send({ contentType: 'image/png', sizeBytes: 20 }).expect(201);
+    await fetch(bad.body.uploadUrl, { method: 'PUT', headers: bad.body.headers, body: Buffer.from('no soy una imagen!!') });
+    await api().post('/v1/users/me/avatar/complete').set(auth).send({ key: bad.body.key }).expect(400);
+    expect(await exists(bad.body.key)).toBeNull();
+    await api().delete('/v1/users/me/avatar').set(auth).expect(204);
+    expect(await exists(up2.body.key)).toBeNull();
+
+    // Bio de voz: se procesa como audio y el perfil entrega una URL con el audio.
+    const bio = await upload(sine('bio.wav', 4), 'audio/wav', 'VOICE_BIO');
+    expect(bio.status).toBe('READY');
+    await api().patch('/v1/users/me').set(auth).send({ voiceBioAssetId: bio.id }).expect(200);
+    const p2 = await api().get('/v1/users/pipe').expect(200);
+    expect(p2.body.voiceBio.durationMs).toBe(bio.durationMs);
+    const audio = await fetch(p2.body.voiceBio.url);
+    expect(audio.status).toBe(200);
+    expect((await audio.arrayBuffer()).byteLength).toBeGreaterThan(1000);
+  });
 });

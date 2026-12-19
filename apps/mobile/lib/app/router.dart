@@ -12,6 +12,7 @@ import '../features/playback/presentation/history_screen.dart';
 import '../features/posts/domain/post.dart';
 import '../features/posts/presentation/publish_screen.dart';
 import '../features/profile/presentation/profile_screen.dart';
+import '../features/profile/presentation/voice_bio_screen.dart';
 import '../features/recorder/presentation/recorder_screen.dart';
 import 'shell.dart';
 
@@ -58,6 +59,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (_, state) => RepliesScreen(post: state.extra! as Post),
       ),
       GoRoute(path: '/drafts', builder: (_, __) => const DraftsScreen()),
+      GoRoute(
+        path: '/voice-bio/:username',
+        builder: (_, state) =>
+            VoiceBioScreen(username: state.pathParameters['username']!),
+      ),
       GoRoute(path: '/history', builder: (_, __) => const HistoryScreen()),
       GoRoute(
         path: '/publish',

@@ -7,3 +7,6 @@ const String apiBaseUrl = String.fromEnvironment(
 
 /// Límite de grabación de una publicación (Plan Maestro, pág. 49). El servidor lo vuelve a validar.
 const Duration maxRecording = Duration(minutes: 5);
+
+/// Límite de la bio de voz (30 s).
+const Duration maxVoiceBio = Duration(seconds: 30);

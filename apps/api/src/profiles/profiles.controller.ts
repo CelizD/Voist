@@ -1,7 +1,7 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard, OptionalJwtGuard } from '../auth/auth.guard';
-import { PageDto, SearchDto, UpdateProfileDto } from './dto/profiles.dto';
+import { AvatarCompleteDto, AvatarUploadDto, PageDto, SearchDto, UpdateProfileDto } from './dto/profiles.dto';
 import { ProfilesService } from './profiles.service';
 
 type Req_ = { user?: { sub: string } };
@@ -14,6 +14,17 @@ export class ProfilesController {
   // Rutas fijas (me, search) antes que :username.
   @Patch('me') @ApiBearerAuth() @UseGuards(JwtAuthGuard)
   updateMe(@Req() req: Req_, @Body() dto: UpdateProfileDto) { return this.profiles.updateMe(req.user!.sub, dto); }
+
+  @Post('me/avatar/upload-url') @ApiBearerAuth() @UseGuards(JwtAuthGuard)
+  avatarUpload(@Req() req: Req_, @Body() dto: AvatarUploadDto) {
+    return this.profiles.createAvatarUpload(req.user!.sub, dto.contentType, dto.sizeBytes);
+  }
+
+  @Post('me/avatar/complete') @HttpCode(200) @ApiBearerAuth() @UseGuards(JwtAuthGuard)
+  avatarComplete(@Req() req: Req_, @Body() dto: AvatarCompleteDto) { return this.profiles.completeAvatar(req.user!.sub, dto.key); }
+
+  @Delete('me/avatar') @HttpCode(204) @ApiBearerAuth() @UseGuards(JwtAuthGuard)
+  async avatarRemove(@Req() req: Req_) { await this.profiles.removeAvatar(req.user!.sub); }
 
   @Get('me/follow-requests') @ApiBearerAuth() @UseGuards(JwtAuthGuard)
   requests(@Req() req: Req_) { return this.profiles.listRequests(req.user!.sub); }

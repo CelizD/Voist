@@ -2,7 +2,10 @@ import {
   BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException,
 } from '@nestjs/common';
 import { FollowStatus, Prisma } from '@prisma/client';
+import { randomUUID } from 'crypto';
+import { StorageService } from '../audio/storage.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { AVATAR_MAX_BYTES, AVATAR_TYPES, PROFILE_MEDIA_TTL_S, sniffImage } from './avatar';
 import { UpdateProfileDto } from './dto/profiles.dto';
 
 // Nunca se devuelven claves de almacenamiento al cliente: solo si existe avatar o bio de voz.
@@ -15,7 +18,7 @@ const clampLimit = (n?: number) => Math.min(Math.max(n ?? 20, 1), 50);
 
 @Injectable()
 export class ProfilesService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(private readonly prisma: PrismaService, private readonly storage: StorageService) {}
 
   private async findByUsername(username: string) {
     const user = await this.prisma.user.findFirst({
@@ -53,16 +56,73 @@ export class ProfilesService {
           })
         : null,
     ]);
+    // Medios del perfil: URL firmadas de corta vida; nunca la clave de almacenamiento.
+    const voiceAsset = voiceBioKey
+      ? await this.prisma.audioAsset.findFirst({ where: { ownerId: user.id, key: voiceBioKey }, select: { durationMs: true, waveform: true } })
+      : null;
     return {
       ...user,
       hasAvatar: !!avatarKey,
+      avatarUrl: avatarKey ? await this.storage.presignGet(avatarKey, PROFILE_MEDIA_TTL_S) : null,
       hasVoiceBio: !!voiceBioKey,
+      voiceBio: voiceBioKey
+        ? {
+            url: await this.storage.presignGet(voiceBioKey, PROFILE_MEDIA_TTL_S),
+            durationMs: voiceAsset?.durationMs ?? null,
+            waveform: voiceAsset?.waveform ?? [],
+          }
+        : null,
       followersCount: followers,
       followingCount: following,
       relationship: rel ? rel.status : 'NONE',
       isSelf: viewerId === user.id,
       shareUrl: `${process.env.APP_URL ?? 'https://voist.app'}/u/${user.username}`,
     };
+  }
+
+  /** Foto de perfil: URL firmada de un solo objeto (tipo y tamaño exactos), como en los audios. */
+  async createAvatarUpload(userId: string, contentType: string, sizeBytes: number) {
+    const ext = AVATAR_TYPES[contentType];
+    if (!ext) throw new BadRequestException('Formato no admitido (JPEG, PNG o WebP)');
+    if (!Number.isInteger(sizeBytes) || sizeBytes < 1 || sizeBytes > AVATAR_MAX_BYTES) {
+      throw new BadRequestException('La foto no puede pasar de 2 MB');
+    }
+    const key = `avatars/${userId}/${randomUUID()}.${ext}`;
+    return {
+      key,
+      uploadUrl: await this.storage.presignPut(key, contentType, sizeBytes),
+      headers: { 'Content-Type': contentType },
+      maxBytes: AVATAR_MAX_BYTES,
+    };
+  }
+
+  /** Comprueba el objeto subido (existe, tamaño, bytes de imagen reales) y lo deja como foto de perfil. */
+  async completeAvatar(userId: string, key: string) {
+    // Solo claves emitidas por createAvatarUpload para este usuario: no se puede apuntar a archivos ajenos.
+    const ok = new RegExp(`^avatars/${userId}/[0-9a-f-]{36}\\.(jpg|png|webp)$`).test(key);
+    if (!ok) throw new BadRequestException('Foto no válida');
+    const size = await this.storage.size(key);
+    if (size === null) throw new BadRequestException('La foto aún no está subida');
+    if (size > AVATAR_MAX_BYTES) {
+      await this.storage.remove(key);
+      throw new BadRequestException('La foto no puede pasar de 2 MB');
+    }
+    const kind = sniffImage(await this.storage.getBuffer(key));
+    const declared = Object.entries(AVATAR_TYPES).find(([, e]) => key.endsWith(`.${e}`))?.[0];
+    if (!kind || kind !== declared) {
+      await this.storage.remove(key);
+      throw new BadRequestException('El archivo no es una imagen válida');
+    }
+    const prev = await this.prisma.user.findUnique({ where: { id: userId }, select: { avatarKey: true } });
+    await this.prisma.user.update({ where: { id: userId }, data: { avatarKey: key } });
+    if (prev?.avatarKey && prev.avatarKey !== key) await this.storage.remove(prev.avatarKey);
+    return { hasAvatar: true, avatarUrl: await this.storage.presignGet(key, PROFILE_MEDIA_TTL_S) };
+  }
+
+  async removeAvatar(userId: string) {
+    const prev = await this.prisma.user.findUnique({ where: { id: userId }, select: { avatarKey: true } });
+    await this.prisma.user.update({ where: { id: userId }, data: { avatarKey: null } });
+    if (prev?.avatarKey) await this.storage.remove(prev.avatarKey);
   }
 
   async updateMe(userId: string, dto: UpdateProfileDto) {

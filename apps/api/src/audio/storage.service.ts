@@ -1,4 +1,4 @@
-import { GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Injectable } from '@nestjs/common';
 import { UPLOAD_URL_TTL_S } from './audio.constants';
@@ -33,6 +33,15 @@ export class StorageService {
   async getBuffer(key: string): Promise<Buffer> {
     const r = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key }));
     return Buffer.from(await r.Body!.transformToByteArray());
+  }
+
+  /** Borra un objeto; un fallo no debe romper la operación del usuario (queda huérfano). */
+  async remove(key: string): Promise<void> {
+    try {
+      await this.s3.send(new DeleteObjectCommand({ Bucket: this.bucket, Key: key }));
+    } catch {
+      /* se ignora */
+    }
   }
 
   /** Tamaño del objeto, o null si no existe. */

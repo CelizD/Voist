@@ -41,9 +41,20 @@ class RecorderState {
 }
 
 final recorderControllerProvider =
-    NotifierProvider<RecorderController, RecorderState>(RecorderController.new);
+    NotifierProvider<RecorderController, RecorderState>(
+        () => RecorderController(maxRecording));
+
+/// Grabadora de la bio de voz: la misma lógica con límite de 30 s y estado propio.
+final voiceBioRecorderProvider =
+    NotifierProvider<RecorderController, RecorderState>(
+        () => RecorderController(maxVoiceBio));
 
 class RecorderController extends Notifier<RecorderState> {
+  RecorderController(this.maxDuration);
+
+  /// Al llegar a este tiempo la grabación se detiene sola.
+  final Duration maxDuration;
+
   static const _tick = Duration(milliseconds: 100);
   static const _maxLevels = 60;
 
@@ -72,8 +83,8 @@ class RecorderController extends Notifier<RecorderState> {
       }
       final next = state.elapsed + _tick;
       state = state.copyWith(elapsed: next);
-      if (next >= maxRecording) {
-        stop(); // límite de 5 min
+      if (next >= maxDuration) {
+        stop(); // límite alcanzado
       }
     });
     _levelSub = _rec.levels.listen((v) {

@@ -1,5 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
-import { IsBoolean, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
+import { IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min } from 'class-validator';
 import { Type } from 'class-transformer';
 
 export class UpdateProfileDto {
@@ -11,6 +11,17 @@ export class UpdateProfileDto {
   @ApiProperty({ required: false }) @IsOptional() @IsBoolean() isPrivate?: boolean;
   @ApiProperty({ required: false, nullable: true, description: 'AudioAsset (VOICE_BIO, READY) propio; null la quita' })
   @IsOptional() @IsUUID() voiceBioAssetId?: string | null;
+}
+
+export class AvatarUploadDto {
+  @ApiProperty({ enum: ['image/jpeg', 'image/png', 'image/webp'] }) @IsIn(['image/jpeg', 'image/png', 'image/webp'])
+  contentType!: string;
+  @ApiProperty({ description: 'Bytes exactos (máx. 2 MB)' }) @Type(() => Number) @IsInt() @Min(1) @Max(2 * 1024 * 1024)
+  sizeBytes!: number;
+}
+
+export class AvatarCompleteDto {
+  @ApiProperty() @IsString() @MaxLength(200) key!: string;
 }
 
 export class PageDto {

@@ -113,6 +113,14 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Historial (`/history`, icono en Inicio): `GET /playback/history`, estado (completo / dónde te quedaste / OneListen ya escuchado), «hace 3 h», veces; se puede volver a oír (los OneListen consumidos salen bloqueados) y la lista funciona como cola.
 - [ ] Pendiente: manos libres no tiene comandos de voz (solo avisos hablados) ni se guarda entre sesiones; el historial no pagina (últimos 50) ni permite borrar; sin probar en dispositivo (voz, idioma instalado, foco de audio entre aviso y audio). El servicio de TTS en `<queries>` de Android no está verificado en un build.
 
+## Foto de perfil y bio de voz (F03)
+
+- [x] API: `POST /users/me/avatar/upload-url` (JPEG/PNG/WebP, ≤ 2 MB, URL firmada de un solo objeto) → `POST /users/me/avatar/complete` (comprueba que la clave sea del usuario, el tamaño y los **bytes reales** de la imagen; si no es imagen, la borra) → `DELETE /users/me/avatar`. Reemplazar o quitar borra el objeto anterior.
+- [x] El perfil devuelve `avatarUrl` y `voiceBio {url, durationMs, waveform}` como URL firmadas de 1 h (nunca claves de almacenamiento); la bio de voz ya se fijaba con `voiceBioAssetId`.
+- [x] Cliente: tocar la foto propia → elegir de la galería (se reduce a 512 px en el dispositivo) o quitar; pantalla «Bio de voz» (grabar hasta 30 s, escuchar, repetir, guardar; si fijar la bio falla el reintento no vuelve a subir); la bio se escucha en el perfil de cualquiera y se puede quitar.
+- [x] Probado contra almacenamiento S3 real (moto en local, MinIO en CI): PUT firmado → complete → descarga de la imagen, borrado de la anterior, rechazo de archivos que no son imagen, y bio de voz procesada por el worker y descargable.
+- [ ] Pendiente: foto de otras personas en feeds, listas y comentarios (los listados siguen sin `avatarUrl`); recorte/encuadre de la foto; cámara; la URL firmada de la foto caduca en 1 h (se vuelve a pedir al refrescar el perfil); la bio de voz suena por el motor de audio compartido, así que los botones de la notificación no la controlan (igual que las respuestas); sin probar en dispositivo (galería, permisos de fotos en iOS).
+
 ## F08 Me gusta y respuestas de voz
 - [x] `POST/DELETE /v1/posts/:id/like`: idempotente y seguro con dobles toques simultáneos (20 likes en paralelo cuentan 1); el contador solo cambia cuando el like se crea o se quita de verdad; solo sobre lo que se puede ver (privado, bloqueos y borrados → 404)
 - [x] `GET /v1/users/me/likes` (paginado, solo lo aún visible) y `viewer.liked` en el detalle y en los feeds

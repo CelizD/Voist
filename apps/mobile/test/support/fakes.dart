@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:async';
 
 import 'package:voist/features/auth/domain/auth.dart';
@@ -95,6 +96,11 @@ class FakeProfileRepository implements ProfileRepository {
   Object? getError;
   final List<String> calls = [];
   Map<String, Object?>? lastUpdate;
+  Object? avatarError;
+  String? lastAvatarType;
+  bool? lastAvatarRemoved;
+  Object? voiceBioArg = 'unset';
+  Object? voiceBioError;
 
   @override
   Future<Profile> getProfile(String username) async {
@@ -133,6 +139,38 @@ class FakeProfileRepository implements ProfileRepository {
       'isPrivate': isPrivate
     };
     profile = {...profile, 'displayName': displayName, 'bio': bio};
+  }
+
+  @override
+  Future<void> uploadAvatar(File file, String contentType) async {
+    if (avatarError != null) throw avatarError!;
+    calls.add('avatar');
+    lastAvatarType = contentType;
+    profile = {
+      ...profile,
+      'hasAvatar': true,
+      'avatarUrl': 'https://s3.test/avatar.png?sig=1'
+    };
+  }
+
+  @override
+  Future<void> removeAvatar() async {
+    calls.add('remove-avatar');
+    profile = {...profile, 'hasAvatar': false, 'avatarUrl': null};
+  }
+
+  @override
+  Future<void> setVoiceBio(String? assetId) async {
+    if (voiceBioError != null) throw voiceBioError!;
+    calls.add('voice-bio');
+    voiceBioArg = assetId;
+    profile = {
+      ...profile,
+      'hasVoiceBio': assetId != null,
+      'voiceBio': assetId == null
+          ? null
+          : {'url': 'https://s3.test/bio.m4a?sig=1', 'durationMs': 12000},
+    };
   }
 }
 
