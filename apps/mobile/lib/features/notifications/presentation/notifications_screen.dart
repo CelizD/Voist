@@ -25,6 +25,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         NotificationKind.reply => Icons.mic,
         NotificationKind.replyLike => Icons.favorite_border,
         NotificationKind.mention => Icons.alternate_email,
+        NotificationKind.echo => Icons.repeat,
         NotificationKind.unknown => Icons.notifications,
       };
 

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/network/api_client.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../chats/data/chats_repository_impl.dart';
+import '../../interactions/presentation/echo_button.dart';
 import '../../interactions/presentation/like_button.dart';
 import '../../interactions/presentation/save_button.dart';
 import '../../playback/presentation/post_player.dart';
@@ -502,6 +503,57 @@ class _Posts extends ConsumerWidget {
   }
 }
 
+/// Tarjeta del original dentro de un Echo: sin audio; toca para abrir la publicación original.
+class _EchoCard extends StatelessWidget {
+  const _EchoCard({required this.origin, required this.id});
+
+  final EchoOrigin origin;
+  final String id;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final who = origin.authorUsername == null
+        ? null
+        : ((origin.authorName?.isNotEmpty ?? false)
+            ? origin.authorName!
+            : '@${origin.authorUsername}');
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: InkWell(
+        key: Key('echo-card-$id'),
+        onTap: origin.unavailable
+            ? null
+            : () => context.push('/p/${origin.id}/replies'),
+        child: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            border: Border.all(color: theme.colorScheme.outlineVariant),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(children: [
+            const Icon(Icons.repeat, size: 16),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                origin.unavailable
+                    ? 'La publicación original ya no está disponible'
+                    : [
+                        'Echo de $who',
+                        if (origin.title?.isNotEmpty ?? false)
+                          '«${origin.title}»',
+                        if (origin.oneListen) 'OneListen',
+                      ].join(' · '),
+                style: theme.textTheme.bodySmall,
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
 class PostTile extends StatelessWidget {
   const PostTile(
       {super.key, required this.post, this.showAuthor = false, this.queue});
@@ -552,6 +604,8 @@ class PostTile extends StatelessWidget {
                 Text(formatDuration(post.duration)),
               ],
             ),
+            if (post.echoOf != null)
+              _EchoCard(origin: post.echoOf!, id: post.id),
             const SizedBox(height: 8),
             PostPlayer(post: post, queue: queue),
             const SizedBox(height: 4),
@@ -567,6 +621,7 @@ class PostTile extends StatelessWidget {
               children: [
                 LikeButton(post: post),
                 SaveButton(post: post),
+                EchoButton(post: post),
                 TextButton.icon(
                   key: Key('replies-${post.id}'),
                   onPressed: () =>

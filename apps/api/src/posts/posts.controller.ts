@@ -6,7 +6,7 @@ import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard, OptionalJwtGuard } from '../auth/auth.guard';
 import { PageDto } from '../profiles/dto/profiles.dto';
 import { CloseCircleService } from './close-circle.service';
-import { CreatePostDto, UpdatePostDto } from './dto/posts.dto';
+import { CreateEchoDto, CreatePostDto, UpdatePostDto } from './dto/posts.dto';
 import { PostsService } from './posts.service';
 
 type Req_ = { user?: { sub: string } };
@@ -30,6 +30,16 @@ export class PostsController {
 
   @Get(':id') @UseGuards(OptionalJwtGuard)
   get(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.posts.get(req.user?.sub, id); }
+
+  @Get(':id/echoes') @UseGuards(OptionalJwtGuard)
+  echoes(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Query() q: PageDto) {
+    return this.posts.listEchoes(req.user?.sub, id, q.cursor, q.limit);
+  }
+
+  @Post(':id/echo') @ApiBearerAuth() @UseGuards(JwtAuthGuard) @Throttle({ default: { limit: 20, ttl: 60_000 } })
+  echo(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateEchoDto) {
+    return this.posts.echo(req.user!.sub, id, dto);
+  }
 
   @Patch(':id') @ApiBearerAuth() @UseGuards(JwtAuthGuard)
   update(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdatePostDto) {

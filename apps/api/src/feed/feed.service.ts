@@ -82,7 +82,8 @@ export class FeedService {
 
   /** Añade a cada publicación lo que el espectador ya hizo con ella (sin exponer sesiones ni claves). */
   private async annotate(viewerId: string | undefined, rows: Parameters<PostsService['view']>[0][]) {
-    if (!viewerId || rows.length === 0) return rows.map((p) => this.posts.view(p));
+    const views = await this.posts.viewMany(viewerId, rows);
+    if (!viewerId || rows.length === 0) return views;
     const ids = rows.map((r) => r.id);
     const [liked, saved, canReply, sessions, history] = await Promise.all([
       this.interactions.likedSet(viewerId, ids),
@@ -93,8 +94,8 @@ export class FeedService {
     ]);
     const st = new Map(sessions.map((s) => [s.postId, s.status]));
     const done = new Map(history.map((h) => [h.postId, h.completed]));
-    return rows.map((p) => ({
-      ...this.posts.view(p),
+    return rows.map((p, i) => ({
+      ...views[i],
       viewer: {
         liked: liked.has(p.id),
         saved: saved.has(p.id),

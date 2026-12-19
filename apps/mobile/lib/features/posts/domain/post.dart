@@ -1,3 +1,39 @@
+/// Tarjeta del original en un Echo (F08.06). Sin audio: para oírlo se abre la publicación original.
+class EchoOrigin {
+  const EchoOrigin({
+    required this.id,
+    this.title,
+    this.authorUsername,
+    this.authorName,
+    this.durationMs = 0,
+    this.oneListen = false,
+    this.unavailable = false,
+  });
+
+  factory EchoOrigin.fromJson(Map<String, dynamic> j) {
+    final a = (j['author'] as Map?)?.cast<String, dynamic>();
+    return EchoOrigin(
+      id: j['id'] as String,
+      title: j['title'] as String?,
+      authorUsername: a?['username'] as String?,
+      authorName: a?['displayName'] as String?,
+      durationMs: j['durationMs'] as int? ?? 0,
+      oneListen: j['listenMode'] == 'ONE_LISTEN',
+      unavailable: j['unavailable'] as bool? ?? false,
+    );
+  }
+
+  final String id;
+  final String? title;
+  final String? authorUsername;
+  final String? authorName;
+  final int durationMs;
+  final bool oneListen;
+
+  /// Se borró o ya no puedo verlo.
+  final bool unavailable;
+}
+
 class Post {
   const Post({
     required this.id,
@@ -22,6 +58,8 @@ class Post {
     this.mentions = const [],
     this.saved = false,
     this.canReply = true,
+    this.echoes = 0,
+    this.echoOf,
   });
 
   factory Post.fromJson(Map<String, dynamic> j) {
@@ -43,6 +81,10 @@ class Post {
       plays: counts['plays'] as int? ?? 0,
       likes: counts['likes'] as int? ?? 0,
       replies: counts['replies'] as int? ?? 0,
+      echoes: counts['echoes'] as int? ?? 0,
+      echoOf: j['echoOf'] == null
+          ? null
+          : EchoOrigin.fromJson((j['echoOf'] as Map).cast<String, dynamic>()),
       authorName: (j['author'] as Map)['displayName'] as String?,
       // Solo llega en los feeds: lo que la persona ya hizo con la publicación.
       liked: ((j['viewer'] as Map?)?['liked'] as bool?) ?? false,
@@ -70,6 +112,10 @@ class Post {
   final int plays;
   final int likes;
   final int replies;
+
+  /// Cuántas personas la compartieron con una reflexión, y (si esta es un Echo) de qué publicación.
+  final int echoes;
+  final EchoOrigin? echoOf;
   final String? authorName;
   final bool listened;
 
@@ -154,4 +200,7 @@ abstract class PostsRepository {
     required String listenMode,
     String replyPolicy = 'EVERYONE',
   });
+
+  /// Comparte la publicación [originalId] con una reflexión de voz (audio ya subido).
+  Future<Post> echo(String originalId, {required String assetId});
 }

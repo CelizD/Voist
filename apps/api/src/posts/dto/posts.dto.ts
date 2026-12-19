@@ -15,6 +15,8 @@ export class CreatePostDto {
   @ApiProperty({ required: false, enum: ReplyPolicy }) @IsOptional() @IsEnum(ReplyPolicy) replyPolicy?: ReplyPolicy;
 }
 
+export class CreateEchoDto extends CreatePostDto {}
+
 /** El modo de escucha (OneListen/ilimitado) no se cambia tras publicar. */
 export class UpdatePostDto {
   @ApiProperty({ required: false }) @IsOptional() @IsString() @MaxLength(100) title?: string;

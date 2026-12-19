@@ -1985,4 +1985,104 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       await elsa.wait((e) => e.type === 'recording');
     });
   });
+  describe('Echo: compartir con una reflexión de voz (F08.06)', () => {
+    let n = 0;
+    let ipSeq = 0;
+    const mkPost = (authorKey: string, over: Record<string, unknown> = {}) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `echo-${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/echo-${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000], ...over,
+        } as any,
+      });
+    const echo = async (as: string, postId: string, status: number, assetOver: Record<string, unknown> = {}) => {
+      const a = await asset(ids[as], { durationMs: 20_000, ...assetOver });
+      return api().post(`/v1/posts/${postId}/echo`).set(auth(as)).set('X-Forwarded-For', `10.9.0.${++ipSeq}`)
+        .send({ assetId: a.id, title: 'mi reflexión' }).expect(status);
+    };
+
+    beforeAll(async () => {
+      for (const u of ['fabi', 'gael', 'ines', 'jano', 'kiko']) await seedUser(u);
+      app.getHttpAdapter().getInstance().set('trust proxy', true);
+    });
+
+    it('crea el Echo con tarjeta del original, cuenta y avisa a la autora', async () => {
+      const orig = await mkPost('fabi');
+      await api().post(`/v1/posts/${orig.id}/echo`).expect(401);
+      const r = (await echo('gael', orig.id, 201)).body;
+      expect(r.echoOf).toMatchObject({ id: orig.id, title: orig.title, author: { username: 'fabi' } });
+      expect(r.echoOf.audioKey).toBeUndefined(); // no se copia ni se expone el audio del original
+      expect(r.author.username).toBe('gael');
+      const o = (await api().get(`/v1/posts/${orig.id}`).set(auth('ines')).expect(200)).body;
+      expect(o.counts.echoes).toBe(1);
+      const list = (await api().get(`/v1/posts/${orig.id}/echoes`).set(auth('ines')).expect(200)).body;
+      expect(list.items.map((x: any) => x.id)).toEqual([r.id]);
+      const notif = (await api().get('/v1/notifications').set(auth('fabi')).expect(200)).body.items.filter((i: any) => i.type === 'ECHO');
+      expect(notif).toHaveLength(1);
+      expect(notif[0].postId).toBe(r.id);
+      // el Echo aparece en el perfil de quien comparte
+      const prof = (await api().get('/v1/users/gael/posts').set(auth('ines')).expect(200)).body.items;
+      expect(prof.find((x: any) => x.id === r.id).echoOf.id).toBe(orig.id);
+    });
+
+    it('un solo Echo por persona y publicación, y no se comparte un Echo', async () => {
+      const orig = await mkPost('fabi');
+      const first = (await echo('gael', orig.id, 201)).body;
+      await echo('gael', orig.id, 409);
+      await echo('ines', first.id, 400); // un Echo de un Echo
+      await echo('ines', orig.id, 201); // otra persona sí puede
+      // si borro mi Echo, puedo volver a compartir
+      await api().delete(`/v1/posts/${first.id}`).set(auth('gael')).expect(204);
+      await echo('gael', orig.id, 201);
+      expect((await api().get(`/v1/posts/${orig.id}`).set(auth('jano')).expect(200)).body.counts.echoes).toBe(2);
+    });
+
+    it('solo se comparte lo público de cuentas públicas y visible', async () => {
+      const foll = await mkPost('fabi', { audience: 'FOLLOWERS' });
+      await db.follow.create({ data: { followerId: ids.gael, followingId: ids.fabi, status: 'ACCEPTED' } });
+      await echo('gael', foll.id, 403); // la ve, pero no es pública
+      await echo('ines', foll.id, 404); // ni la ve
+      const pub = await mkPost('fabi');
+      await db.block.create({ data: { blockerId: ids.fabi, blockedId: ids.kiko } });
+      await echo('kiko', pub.id, 404); // bloqueado
+      const gone = await mkPost('fabi', { deletedAt: new Date() });
+      await echo('gael', gone.id, 404);
+    });
+
+    it('la reflexión no pasa de 2 minutos y debe ser un audio propio y listo', async () => {
+      const orig = await mkPost('fabi');
+      await echo('jano', orig.id, 400, { durationMs: 121_000 });
+      const ajeno = await asset(ids.ines);
+      await api().post(`/v1/posts/${orig.id}/echo`).set(auth('jano')).set('X-Forwarded-For', `10.9.1.${++ipSeq}`).send({ assetId: ajeno.id }).expect(400);
+      await echo('jano', orig.id, 201, { durationMs: 120_000 });
+    });
+
+    it('si el original se borra o deja de verse, la tarjeta dice «no disponible» sin filtrar nada', async () => {
+      const orig = await mkPost('fabi', { title: 'secreto-echo' });
+      const r = (await echo('gael', orig.id, 201)).body;
+      await db.post.update({ where: { id: orig.id }, data: { deletedAt: new Date() } });
+      const v = (await api().get(`/v1/posts/${r.id}`).set(auth('ines')).expect(200)).body;
+      expect(v.echoOf).toEqual({ id: orig.id, unavailable: true });
+      expect(JSON.stringify(v)).not.toContain('secreto-echo');
+      // y no cuenta como Echo de nada visible
+      const orig2 = await mkPost('fabi');
+      const r2 = (await echo('gael', orig2.id, 201)).body;
+      await db.block.create({ data: { blockerId: ids.fabi, blockedId: ids.jano } });
+      // jano ve el Echo de gael, pero el original de quien lo bloqueó llega como «no disponible»
+      const seen = (await api().get(`/v1/posts/${r2.id}`).set(auth('jano')).expect(200)).body;
+      expect(seen.echoOf).toEqual({ id: orig2.id, unavailable: true });
+    });
+
+    it('OneListen: el Echo no devuelve el permiso de escucha del original', async () => {
+      const orig = await mkPost('fabi', { listenMode: 'ONE_LISTEN' });
+      const r = (await echo('ines', orig.id, 201)).body;
+      // el Echo es una publicación propia de ines con su propio modo, y no trae el audio del original
+      expect(r.listenMode).toBe('UNLIMITED');
+      expect(r.echoOf.listenMode).toBe('ONE_LISTEN');
+      // consumir el original sigue siendo por el original: el Echo no crea ni borra sesiones de escucha
+      expect(await db.listenSession.count({ where: { postId: orig.id, userId: ids.ines } })).toBe(0);
+      const play = await api().post(`/v1/posts/${r.id}/play`).set(auth('jano')).expect((x) => { if (x.status >= 500) throw new Error('5xx'); });
+      expect(play.body.url ?? '').not.toContain(orig.id);
+    });
+  });
 });

@@ -76,7 +76,7 @@ export class InteractionsService {
     });
     const items = rows.slice(0, take);
     return {
-      items: items.map((r) => ({ ...this.posts.view(r.post), viewer: { liked: true } })),
+      items: (await this.posts.viewMany(userId, items.map((r) => r.post))).map((v) => ({ ...v, viewer: { liked: true } })),
       nextCursor: rows.length > take ? items[items.length - 1].postId : null,
     };
   }
@@ -106,8 +106,9 @@ export class InteractionsService {
     });
     const items = rows.slice(0, take);
     const [liked, canReply] = await Promise.all([this.likedSet(userId, items.map((r) => r.postId)), this.posts.canReplyIds(userId, items.map((r) => r.post))]);
+    const views = await this.posts.viewMany(userId, items.map((r) => r.post));
     return {
-      items: items.map((r) => ({ ...this.posts.view(r.post), viewer: { liked: liked.has(r.postId), saved: true, canReply: canReply.has(r.postId) } })),
+      items: views.map((v) => ({ ...v, viewer: { liked: liked.has(v.id), saved: true, canReply: canReply.has(v.id) } })),
       nextCursor: rows.length > take ? items[items.length - 1].postId : null,
     };
   }

@@ -1,12 +1,12 @@
 import {
-  BadRequestException, ConflictException, HttpException, HttpStatus, Injectable, NotFoundException,
+  BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException,
 } from '@nestjs/common';
 import { FollowStatus, Prisma, ProcessingStatus } from '@prisma/client';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { postVisibleWhere } from './visibility';
 import { CreatePostDto, UpdatePostDto } from './dto/posts.dto';
-import { CATEGORIES, MAX_POSTS_PER_DAY, collectHashtags, collectMentions, normalizeTag } from './posts.util';
+import { CATEGORIES, MAX_ECHO_MS, MAX_POSTS_PER_DAY, collectHashtags, collectMentions, normalizeTag } from './posts.util';
 
 const AUTHOR_SELECT = { id: true, username: true, displayName: true } satisfies Prisma.UserSelect;
 const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 20, 1), 50);
@@ -56,7 +56,7 @@ export class PostsService {
     return postVisibleWhere(viewerId);
   }
 
-  async create(authorId: string, dto: CreatePostDto) {
+  async create(authorId: string, dto: CreatePostDto, echoOfId?: string) {
     const asset = await this.prisma.audioAsset.findUnique({ where: { id: dto.assetId } });
     if (!asset || asset.ownerId !== authorId || asset.purpose !== 'POST') {
       throw new BadRequestException('Audio no válido');
@@ -88,11 +88,12 @@ export class PostsService {
           listenMode: dto.listenMode,
           replyPolicy: dto.replyPolicy,
           mentions: await this.existingUsernames(collectMentions(dto.description)),
+          echoOfId,
         },
         include: { author: { select: AUTHOR_SELECT } },
       });
       await this.notifyMentions(post, post.mentions);
-      return this.view(post);
+      return (await this.viewMany(authorId, [post]))[0];
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new ConflictException('Ese audio ya está publicado');
@@ -107,13 +108,14 @@ export class PostsService {
       include: { author: { select: AUTHOR_SELECT } },
     });
     if (!post) throw new NotFoundException('Publicación no encontrada');
-    if (!viewerId) return this.view(post);
+    const [view] = await this.viewMany(viewerId, [post]);
+    if (!viewerId) return view;
     const [liked, saved, canReply] = await Promise.all([
       this.prisma.like.findUnique({ where: { userId_postId: { userId: viewerId, postId: id } } }),
       this.prisma.savedPost.findUnique({ where: { userId_postId: { userId: viewerId, postId: id } } }),
       this.canReplyIds(viewerId, [post]),
     ]);
-    return { ...this.view(post), viewer: { liked: !!liked, saved: !!saved, canReply: canReply.has(id) } };
+    return { ...view, viewer: { liked: !!liked, saved: !!saved, canReply: canReply.has(id) } };
   }
 
   async update(authorId: string, id: string, dto: UpdatePostDto) {
@@ -133,7 +135,7 @@ export class PostsService {
       where: { id }, data, include: { author: { select: AUTHOR_SELECT } },
     });
     await this.notifyMentions(updated, fresh);
-    return this.view(updated);
+    return (await this.viewMany(authorId, [updated]))[0];
   }
 
   async remove(authorId: string, id: string) {
@@ -161,6 +163,7 @@ export class PostsService {
     });
     if (!user) throw new NotFoundException('Usuario no encontrado');
     return this.page(
+      viewerId,
       { AND: [{ authorId: user.id }, PostsService.visibleWhere(viewerId)] },
       [{ pinned: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
       cursor, limit,
@@ -171,17 +174,85 @@ export class PostsService {
     const t = normalizeTag(tag);
     if (!t) throw new BadRequestException('Hashtag no válido');
     return this.page(
+      viewerId,
       { AND: [{ hashtags: { has: t } }, PostsService.visibleWhere(viewerId)] },
       [{ createdAt: 'desc' }, { id: 'desc' }],
       cursor, limit,
     );
   }
 
+  // ───────────────────────── Echo (F08.06) ─────────────────────────
+
+  /**
+   * Comparte una publicación ajena con una reflexión de voz. Reglas: solo se comparte lo público (de una cuenta pública),
+   * no se comparte un Echo (la cadena no crece), una persona hace un Echo por publicación, y no se copia el audio:
+   * quien oye el Echo solo ve una tarjeta y, para escuchar el original, pasa por la escucha del original
+   * (OneListen incluido), así que compartir no devuelve ni reinicia el permiso de escucha de nadie.
+   */
+  async echo(authorId: string, originalId: string, dto: CreatePostDto) {
+    const original = await this.prisma.post.findFirst({
+      where: { AND: [{ id: originalId }, PostsService.visibleWhere(authorId)] },
+      include: { author: { select: { ...AUTHOR_SELECT, isPrivate: true } } },
+    });
+    if (!original) throw new NotFoundException('Publicación no encontrada');
+    if (original.echoOfId) throw new BadRequestException('No se puede compartir un Echo; comparte la publicación original');
+    if (original.audience !== 'PUBLIC' || original.author.isPrivate) {
+      throw new ForbiddenException('Solo se pueden compartir publicaciones públicas');
+    }
+    const dup = await this.prisma.post.count({ where: { authorId, echoOfId: originalId, deletedAt: null } });
+    if (dup > 0) throw new ConflictException('Ya compartiste esta publicación');
+    const asset = await this.prisma.audioAsset.findUnique({ where: { id: dto.assetId }, select: { durationMs: true, ownerId: true } });
+    if (asset && asset.ownerId === authorId && (asset.durationMs ?? 0) > MAX_ECHO_MS) {
+      throw new BadRequestException(`La reflexión no puede pasar de ${MAX_ECHO_MS / 1000} s`);
+    }
+    const echo = await this.create(authorId, dto, originalId);
+    if (original.authorId !== authorId) {
+      await this.notifications.notify({ userId: original.authorId, actorId: authorId, type: 'ECHO', postId: echo.id });
+    }
+    return echo;
+  }
+
+  /** Echos visibles de una publicación (de más reciente a más antigua). */
+  async listEchoes(viewerId: string | undefined, id: string, cursor?: string, limit?: number) {
+    const visible = await this.prisma.post.count({ where: { AND: [{ id }, PostsService.visibleWhere(viewerId)] } });
+    if (!visible) throw new NotFoundException('Publicación no encontrada');
+    return this.page(viewerId, { AND: [{ echoOfId: id }, PostsService.visibleWhere(viewerId)] }, [{ createdAt: 'desc' }, { id: 'desc' }], cursor, limit);
+  }
+
+  /**
+   * `view` más lo que depende de otras filas: cuántos Echos tiene y, si es un Echo, la tarjeta del original
+   * (o `unavailable` si se borró o ya no puedo verlo; nunca se filtra su contenido).
+   */
+  async viewMany(viewerId: string | undefined, rows: PostWithAuthor[]) {
+    if (rows.length === 0) return [];
+    const ids = rows.map((r) => r.id);
+    const originIds = [...new Set(rows.map((r) => r.echoOfId).filter((x): x is string => !!x))];
+    const [counts, origins] = await Promise.all([
+      this.prisma.post.groupBy({ by: ['echoOfId'], where: { echoOfId: { in: ids }, deletedAt: null }, _count: { _all: true } }),
+      originIds.length
+        ? this.prisma.post.findMany({
+          where: { AND: [{ id: { in: originIds } }, PostsService.visibleWhere(viewerId)] },
+          select: { id: true, title: true, durationMs: true, listenMode: true, createdAt: true, author: { select: AUTHOR_SELECT } },
+        })
+        : Promise.resolve([]),
+    ]);
+    const n = new Map(counts.map((c) => [c.echoOfId, c._count._all]));
+    const o = new Map(origins.map((x) => [x.id, x]));
+    return rows.map((p) => {
+      const v = this.view(p);
+      return {
+        ...v,
+        counts: { ...v.counts, echoes: n.get(p.id) ?? 0 },
+        ...(p.echoOfId ? { echoOf: o.get(p.echoOfId) ?? { id: p.echoOfId, unavailable: true } } : {}),
+      };
+    });
+  }
+
   categories() {
     return CATEGORIES;
   }
 
-  private async page(where: Prisma.PostWhereInput, orderBy: Prisma.PostOrderByWithRelationInput[], cursor?: string, limit?: number) {
+  private async page(viewerId: string | undefined, where: Prisma.PostWhereInput, orderBy: Prisma.PostOrderByWithRelationInput[], cursor?: string, limit?: number) {
     const take = clampLimit(limit);
     const rows = await this.prisma.post.findMany({
       where, orderBy, take: take + 1,
@@ -190,7 +261,7 @@ export class PostsService {
     });
     const items = rows.slice(0, take);
     return {
-      items: items.map((p) => this.view(p)),
+      items: await this.viewMany(viewerId, items),
       nextCursor: rows.length > take ? items[items.length - 1].id : null,
     };
   }

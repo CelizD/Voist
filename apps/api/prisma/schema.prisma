@@ -135,6 +135,9 @@ model Post {
   replyCount     Int              @default(0)
   replyPolicy    ReplyPolicy      @default(EVERYONE)
   mentions       String[]         @default([]) // usernames mencionados (@) en la descripción, ya validados
+  echoOfId       String? // Echo (F08.06): esta publicación es una reflexión de voz sobre otra; no copia su audio
+  echoOf         Post?            @relation("PostEchoes", fields: [echoOfId], references: [id], onDelete: SetNull)
+  echoes         Post[]           @relation("PostEchoes")
   author         User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
   listenSessions ListenSession[]
   playHistory    PlayHistory[]
@@ -145,6 +148,7 @@ model Post {
   asset          AudioAsset?      @relation(fields: [assetId], references: [id])
 
   @@index([authorId, createdAt])
+  @@index([echoOfId])
   @@index([audience, createdAt])
   @@index([hashtags], type: Gin)
 }
@@ -383,6 +387,7 @@ enum NotificationType {
   REPLY
   REPLY_LIKE
   MENTION
+  ECHO
 }
 
 // Aviso dentro de la app. `dedupeKey` evita repetirlo (p. ej. quitar y volver a dar me gusta).

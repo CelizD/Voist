@@ -6,6 +6,7 @@ enum NotificationKind {
   reply,
   replyLike,
   mention,
+  echo,
   unknown;
 
   static NotificationKind parse(String? s) => switch (s) {
@@ -16,6 +17,7 @@ enum NotificationKind {
         'REPLY' => reply,
         'REPLY_LIKE' => replyLike,
         'MENTION' => mention,
+        'ECHO' => echo,
         _ => unknown,
       };
 }
@@ -73,6 +75,7 @@ class AppNotification {
       NotificationKind.reply => '$actor respondió a$t',
       NotificationKind.replyLike => 'A $actor le gustó tu respuesta',
       NotificationKind.mention => '$actor te mencionó en$t',
+      NotificationKind.echo => '$actor compartió$t con una reflexión',
       NotificationKind.unknown => '$actor tiene novedades',
     };
   }
@@ -87,7 +90,8 @@ class AppNotification {
       (kind == NotificationKind.like ||
           kind == NotificationKind.reply ||
           kind == NotificationKind.replyLike ||
-          kind == NotificationKind.mention) &&
+          kind == NotificationKind.mention ||
+          kind == NotificationKind.echo) &&
       postId != null;
 }
 

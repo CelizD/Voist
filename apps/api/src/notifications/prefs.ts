@@ -7,7 +7,7 @@ export const CATEGORY_OF: Record<NotificationType, PrefCategory> = {
   FOLLOW: 'follows', FOLLOW_REQUEST: 'follows', FOLLOW_ACCEPTED: 'follows',
   LIKE: 'likes', REPLY_LIKE: 'likes',
   REPLY: 'replies',
-  MENTION: 'mentions',
+  MENTION: 'mentions', ECHO: 'mentions',
 };
 
 export interface Prefs {

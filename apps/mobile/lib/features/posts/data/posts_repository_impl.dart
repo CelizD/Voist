@@ -37,6 +37,21 @@ class PostsRepositoryImpl implements PostsRepository {
   }
 
   @override
+  Future<Post> echo(String originalId, {required String assetId}) async {
+    try {
+      final res = await _dio
+          .post<Map<String, dynamic>>('/posts/$originalId/echo', data: {
+        'assetId': assetId,
+        'audience': 'PUBLIC',
+        'listenMode': 'UNLIMITED',
+      });
+      return Post.fromJson(res.data!);
+    } catch (e) {
+      throw toApiException(e);
+    }
+  }
+
+  @override
   Future<Post> create({
     required String assetId,
     String? title,

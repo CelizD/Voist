@@ -18,7 +18,7 @@ export interface NotifyInput {
 }
 
 const dedupeKey = (n: NotifyInput) =>
-  n.type === 'LIKE' ? `LIKE:${n.actorId}:${n.postId}` : n.type === 'REPLY' ? `REPLY:${n.replyId}` : n.type === 'REPLY_LIKE' ? `REPLY_LIKE:${n.actorId}:${n.replyId}` : n.type === 'MENTION' ? `MENTION:${n.actorId}:${n.postId}` : `${n.type}:${n.actorId}`;
+  n.type === 'LIKE' ? `LIKE:${n.actorId}:${n.postId}` : n.type === 'REPLY' ? `REPLY:${n.replyId}` : n.type === 'REPLY_LIKE' ? `REPLY_LIKE:${n.actorId}:${n.replyId}` : n.type === 'MENTION' ? `MENTION:${n.actorId}:${n.postId}` : n.type === 'ECHO' ? `ECHO:${n.postId}` : `${n.type}:${n.actorId}`;
 
 @Injectable()
 export class NotificationsService {
@@ -120,6 +120,7 @@ export class NotificationsService {
       REPLY: `${who} respondió a tu audio`,
       REPLY_LIKE: `A ${who} le gustó tu respuesta`,
       MENTION: `${who} te mencionó en un audio`,
+      ECHO: `${who} compartió tu audio con una reflexión`,
     };
     return {
       title: 'voist.',

@@ -221,6 +221,15 @@ class FakePostsRepository implements PostsRepository {
     return PostPage.fromJson(pages[i]);
   }
 
+  final List<String> echoed = [];
+
+  @override
+  Future<Post> echo(String originalId, {required String assetId}) async {
+    if (createError != null) throw createError!;
+    echoed.add('$originalId:$assetId');
+    return Post.fromJson(postJson());
+  }
+
   @override
   Future<Post> create({
     required String assetId,
