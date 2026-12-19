@@ -1153,4 +1153,113 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(c.headers['x-request-id']).toBeDefined(); // también en los errores
     });
   });
+  describe('hilos y me gusta en respuestas', () => {
+    let n = 0;
+    const mkPost = (authorKey: string) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `h${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/h${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000],
+        } as any,
+      });
+    const rAsset = (as: string) => asset(ids[as], { purpose: 'REPLY', durationMs: 3000 });
+    const top = async (as: string, postId: string) =>
+      (await api().post(`/v1/posts/${postId}/replies`).set(auth(as)).send({ assetId: (await rAsset(as)).id }).expect(201)).body;
+    const sub = async (as: string, replyId: string, status = 201) =>
+      api().post(`/v1/replies/${replyId}/replies`).set(auth(as)).send({ assetId: (await rAsset(as)).id }).expect(status);
+    const list = async (as: string, postId: string) => (await api().get(`/v1/posts/${postId}/replies`).set(auth(as)).expect(200)).body.items;
+    const thread = async (as: string, replyId: string) => (await api().get(`/v1/replies/${replyId}/replies`).set(auth(as)).expect(200)).body;
+    const postCount = async (id: string) => (await db.post.findUniqueOrThrow({ where: { id } })).replyCount;
+
+    beforeAll(async () => {
+      for (const u of ['gala', 'hugo', 'irma', 'jaime']) await seedUser(u);
+    });
+
+    it('responder a una respuesta: cuelga de la principal, no sale en la lista principal y cuenta', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      expect(r1).toMatchObject({ parentId: null, counts: { likes: 0, replies: 0 }, viewer: { liked: false } });
+      const c1 = (await sub('irma', r1.id)).body;
+      expect(c1.parentId).toBe(r1.id);
+      // Contestar a una del hilo cuelga igualmente de la principal (un solo nivel).
+      const c2 = (await sub('jaime', c1.id)).body;
+      expect(c2.parentId).toBe(r1.id);
+      const items = await list('gala', p.id);
+      expect(items.map((r: any) => r.id)).toEqual([r1.id]);
+      expect(items[0].counts.replies).toBe(2);
+      expect((await thread('gala', r1.id)).items.map((r: any) => r.id)).toEqual([c1.id, c2.id]);
+      expect((await thread('gala', c2.id)).items.map((r: any) => r.id)).toEqual([c1.id, c2.id]); // desde cualquiera del hilo
+      expect(await postCount(p.id)).toBe(3);
+    });
+
+    it('avisa a quien se contestó y al autor del hilo, una vez cada uno', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      const c = (await sub('irma', r1.id)).body;
+      const inbox = async (as: string) => (await api().get('/v1/notifications').set(auth(as)).expect(200)).body.items;
+      expect((await inbox('hugo')).filter((x: any) => x.replyId === c.id)).toHaveLength(1);
+      expect((await inbox('gala')).filter((x: any) => x.replyId === c.id)).toHaveLength(1);
+      // Si quien contesta es el autor de la publicación, no se avisa a sí mismo.
+      const own = (await sub('gala', r1.id)).body;
+      expect((await inbox('gala')).filter((x: any) => x.replyId === own.id)).toHaveLength(0);
+      expect((await inbox('hugo')).filter((x: any) => x.replyId === own.id)).toHaveLength(1);
+    });
+
+    it('visibilidad: respuesta ajena inexistente, borrada o de alguien bloqueado → 404', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      await sub('irma', '00000000-0000-4000-8000-000000000000', 404);
+      await api().get('/v1/replies/00000000-0000-4000-8000-000000000000/replies').set(auth('irma')).expect(404);
+      await api().post('/v1/users/hugo/block').set(auth('jaime')).expect(204);
+      await sub('jaime', r1.id, 404);
+      await api().post(`/v1/replies/${r1.id}/like`).set(auth('jaime')).expect(404);
+      await api().delete('/v1/users/hugo/block').set(auth('jaime')).expect(204);
+    });
+
+    it('me gusta en una respuesta: idempotente, contador real, viewer.liked y un solo aviso', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      await api().post(`/v1/replies/${r1.id}/like`).expect(401);
+      expect((await api().post(`/v1/replies/${r1.id}/like`).set(auth('irma')).expect(200)).body).toEqual({ liked: true, likes: 1 });
+      expect((await api().post(`/v1/replies/${r1.id}/like`).set(auth('irma')).expect(200)).body.likes).toBe(1); // repetido
+      await Promise.all(['jaime', 'gala'].map((u) => api().post(`/v1/replies/${r1.id}/like`).set(auth(u)).expect(200)));
+      expect((await db.reply.findUniqueOrThrow({ where: { id: r1.id } })).likeCount).toBe(3);
+      const asIrma = (await list('irma', p.id))[0];
+      expect(asIrma).toMatchObject({ counts: { likes: 3 }, viewer: { liked: true } });
+      expect((await list('hugo', p.id))[0].viewer.liked).toBe(false);
+      expect((await api().delete(`/v1/replies/${r1.id}/like`).set(auth('irma')).expect(200)).body).toEqual({ liked: false, likes: 2 });
+      expect((await api().delete(`/v1/replies/${r1.id}/like`).set(auth('irma')).expect(200)).body.likes).toBe(2); // repetido
+      // Quitar y volver a dar no repite el aviso; darse like a uno mismo no avisa.
+      await api().post(`/v1/replies/${r1.id}/like`).set(auth('irma')).expect(200);
+      await api().post(`/v1/replies/${r1.id}/like`).set(auth('hugo')).expect(200);
+      const likesNotif = (await api().get('/v1/notifications').set(auth('hugo')).expect(200)).body.items
+        .filter((x: any) => x.type === 'REPLY_LIKE' && x.replyId === r1.id);
+      expect(likesNotif).toHaveLength(3); // irma, jaime, gala (no hugo)
+      expect(new Set(likesNotif.map((x: any) => x.actor.username))).toEqual(new Set(['irma', 'jaime', 'gala']));
+    });
+
+    it('borrar una respuesta principal se lleva su hilo y ajusta los contadores', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      const c1 = (await sub('irma', r1.id)).body;
+      await sub('jaime', r1.id);
+      expect(await postCount(p.id)).toBe(3);
+      // Borrar una del hilo: solo esa.
+      await api().delete(`/v1/replies/${c1.id}`).set(auth('irma')).expect(204);
+      expect(await postCount(p.id)).toBe(2);
+      expect((await list('gala', p.id))[0].counts.replies).toBe(1);
+      await api().delete(`/v1/replies/${r1.id}`).set(auth('hugo')).expect(204);
+      expect(await postCount(p.id)).toBe(0);
+      expect(await list('gala', p.id)).toEqual([]);
+      await api().get(`/v1/replies/${r1.id}/replies`).set(auth('gala')).expect(404);
+    });
+
+    it('reproducir una respuesta del hilo sigue pidiendo URL firmada', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      const c = (await sub('irma', r1.id)).body;
+      const r = await api().post(`/v1/replies/${c.id}/play`).set(auth('hugo')).expect(200);
+      expect(r.body.url).toContain('sig=');
+    });
+  });
 });

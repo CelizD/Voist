@@ -81,8 +81,44 @@ export class InteractionsService {
 
   // ───────────────────────── respuestas de voz ─────────────────────────
 
+  /** Respuesta que esta persona puede ver (publicación visible, autora activa y sin bloqueos), o 404. */
+  private async visibleReply(viewerId: string, replyId: string) {
+    const reply = await this.prisma.reply.findFirst({
+      where: {
+        id: replyId, deletedAt: null,
+        author: { deletedAt: null, NOT: { OR: [{ blocksMade: { some: { blockedId: viewerId } } }, { blockedBy: { some: { blockerId: viewerId } } }] } },
+        post: PostsService.visibleWhere(viewerId),
+      },
+    });
+    if (!reply) throw new NotFoundException('Respuesta no encontrada');
+    return reply;
+  }
+
+  /** Respuesta de voz a una publicación. */
   async createReply(authorId: string, postId: string, assetId: string) {
     const post = await this.visiblePost(authorId, postId);
+    const reply = await this.insertReply(authorId, post.id, assetId, null);
+    await this.notifications.notify({ userId: post.authorId, actorId: authorId, type: 'REPLY', postId: post.id, replyId: reply.id });
+    return this.replyView(reply, false);
+  }
+
+  /**
+   * Respuesta a una respuesta (hilo de un solo nivel): cuelga siempre de la respuesta principal,
+   * aunque se conteste a otra del hilo. Avisa a quien se contestó y, si es otra persona, al autor de la publicación.
+   */
+  async createThreadReply(authorId: string, replyId: string, assetId: string) {
+    const target = await this.visibleReply(authorId, replyId);
+    const rootId = target.parentId ?? target.id;
+    const reply = await this.insertReply(authorId, target.postId, assetId, rootId);
+    await this.notifications.notify({ userId: target.authorId, actorId: authorId, type: 'REPLY', postId: target.postId, replyId: reply.id });
+    const post = await this.prisma.post.findUnique({ where: { id: target.postId }, select: { authorId: true } });
+    if (post && post.authorId !== target.authorId) {
+      await this.notifications.notify({ userId: post.authorId, actorId: authorId, type: 'REPLY', postId: target.postId, replyId: reply.id });
+    }
+    return this.replyView(reply, false);
+  }
+
+  private async insertReply(authorId: string, postId: string, assetId: string, parentId: string | null) {
     const asset = await this.prisma.audioAsset.findUnique({ where: { id: assetId } });
     if (!asset || asset.ownerId !== authorId || asset.purpose !== 'REPLY') throw new BadRequestException('Audio no válido');
     if (asset.status !== ProcessingStatus.READY || !asset.key || !asset.durationMs) {
@@ -95,19 +131,18 @@ export class InteractionsService {
       throw new HttpException(`Límite de ${MAX_REPLIES_PER_DAY} respuestas por día`, HttpStatus.TOO_MANY_REQUESTS);
     }
     try {
-      const reply = await this.prisma.$transaction(async (tx) => {
+      return await this.prisma.$transaction(async (tx) => {
         const r = await tx.reply.create({
           data: {
-            postId: post.id, authorId, assetId: asset.id, audioKey: asset.key!, durationMs: asset.durationMs!,
-            waveform: asset.waveform ?? undefined,
+            postId, authorId, assetId: asset.id, audioKey: asset.key!, durationMs: asset.durationMs!,
+            waveform: asset.waveform ?? undefined, parentId,
           },
           include: { author: { select: AUTHOR_SELECT } },
         });
-        await tx.post.update({ where: { id: post.id }, data: { replyCount: { increment: 1 } } });
+        await tx.post.update({ where: { id: postId }, data: { replyCount: { increment: 1 } } });
+        if (parentId) await tx.reply.update({ where: { id: parentId }, data: { childCount: { increment: 1 } } });
         return r;
       });
-      await this.notifications.notify({ userId: post.authorId, actorId: authorId, type: 'REPLY', postId: post.id, replyId: reply.id });
-      return this.replyView(reply);
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') throw new ConflictException('Ese audio ya es una respuesta');
       throw e;
@@ -120,7 +155,7 @@ export class InteractionsService {
     const take = clampLimit(limit);
     const rows = await this.prisma.reply.findMany({
       where: {
-        postId, deletedAt: null,
+        postId, deletedAt: null, parentId: null,
         author: {
           deletedAt: null,
           NOT: { OR: [{ blocksMade: { some: { blockedId: viewerId } } }, { blockedBy: { some: { blockerId: viewerId } } }] },
@@ -131,7 +166,62 @@ export class InteractionsService {
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
     const items = rows.slice(0, take);
-    return { items: items.map((r) => this.replyView(r)), nextCursor: rows.length > take ? items[items.length - 1].id : null };
+    const liked = await this.repliesLikedSet(viewerId, items.map((r) => r.id));
+    return { items: items.map((r) => this.replyView(r, liked.has(r.id))), nextCursor: rows.length > take ? items[items.length - 1].id : null };
+  }
+
+  /** Respuestas a una respuesta (el hilo), en orden cronológico. */
+  async listThread(viewerId: string, replyId: string, cursor?: string, limit?: number) {
+    const parent = await this.visibleReply(viewerId, replyId);
+    const take = clampLimit(limit);
+    const rows = await this.prisma.reply.findMany({
+      where: {
+        parentId: parent.parentId ?? parent.id, deletedAt: null,
+        author: {
+          deletedAt: null,
+          NOT: { OR: [{ blocksMade: { some: { blockedId: viewerId } } }, { blockedBy: { some: { blockerId: viewerId } } }] },
+        },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: take + 1,
+      include: { author: { select: AUTHOR_SELECT } },
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    const items = rows.slice(0, take);
+    const liked = await this.repliesLikedSet(viewerId, items.map((r) => r.id));
+    return { items: items.map((r) => this.replyView(r, liked.has(r.id))), nextCursor: rows.length > take ? items[items.length - 1].id : null };
+  }
+
+  private async repliesLikedSet(userId: string, replyIds: string[]) {
+    if (replyIds.length === 0) return new Set<string>();
+    const rows = await this.prisma.replyLike.findMany({ where: { userId, replyId: { in: replyIds } }, select: { replyId: true } });
+    return new Set(rows.map((r) => r.replyId));
+  }
+
+  /** Idempotente y a prueba de dobles toques: el contador solo sube si el like se creó de verdad. */
+  async likeReply(userId: string, replyId: string) {
+    const reply = await this.visibleReply(userId, replyId);
+    const { likes, created } = await this.prisma.$transaction(async (tx) => {
+      const made = await tx.replyLike.createMany({ data: [{ userId, replyId }], skipDuplicates: true });
+      const r = made.count === 1
+        ? await tx.reply.update({ where: { id: replyId }, data: { likeCount: { increment: 1 } }, select: { likeCount: true } })
+        : await tx.reply.findUniqueOrThrow({ where: { id: replyId }, select: { likeCount: true } });
+      return { likes: r.likeCount, created: made.count === 1 };
+    });
+    if (created) await this.notifications.notify({ userId: reply.authorId, actorId: userId, type: 'REPLY_LIKE', postId: reply.postId, replyId });
+    return { liked: true, likes };
+  }
+
+  async unlikeReply(userId: string, replyId: string) {
+    await this.visibleReply(userId, replyId);
+    const likes = await this.prisma.$transaction(async (tx) => {
+      const removed = await tx.replyLike.deleteMany({ where: { userId, replyId } });
+      if (removed.count === 1) {
+        const r = await tx.reply.update({ where: { id: replyId }, data: { likeCount: { decrement: 1 } }, select: { likeCount: true } });
+        return r.likeCount;
+      }
+      return (await tx.reply.findUniqueOrThrow({ where: { id: replyId }, select: { likeCount: true } })).likeCount;
+    });
+    return { liked: false, likes };
   }
 
   /** Borra la autora de la respuesta o el autor de la publicación (moderar su hilo). Borrado lógico. */
@@ -140,10 +230,13 @@ export class InteractionsService {
     if (!reply) throw new NotFoundException('Respuesta no encontrada');
     if (reply.authorId !== userId && reply.post.authorId !== userId) throw new ForbiddenException('No puedes borrar esta respuesta');
     await this.prisma.$transaction(async (tx) => {
-      const res = await tx.reply.updateMany({ where: { id: replyId, deletedAt: null }, data: { deletedAt: new Date() } });
-      if (res.count === 1) {
-        await tx.post.update({ where: { id: reply.postId }, data: { replyCount: { decrement: 1 } } });
-      }
+      const now = new Date();
+      const res = await tx.reply.updateMany({ where: { id: replyId, deletedAt: null }, data: { deletedAt: now } });
+      if (res.count !== 1) return;
+      // Borrar una respuesta principal se lleva su hilo; borrar una del hilo baja el contador de la principal.
+      const gone = reply.parentId ? { count: 0 } : await tx.reply.updateMany({ where: { parentId: replyId, deletedAt: null }, data: { deletedAt: now } });
+      await tx.post.update({ where: { id: reply.postId }, data: { replyCount: { decrement: 1 + gone.count } } });
+      if (reply.parentId) await tx.reply.update({ where: { id: reply.parentId }, data: { childCount: { decrement: 1 } } });
     });
   }
 
@@ -167,7 +260,13 @@ export class InteractionsService {
     };
   }
 
-  private replyView(r: { id: string; postId: string; durationMs: number; waveform: unknown; createdAt: Date; author: { id: string; username: string; displayName: string | null } }) {
-    return { id: r.id, postId: r.postId, author: r.author, durationMs: r.durationMs, waveform: r.waveform, createdAt: r.createdAt };
+  private replyView(
+    r: { id: string; postId: string; parentId: string | null; durationMs: number; waveform: unknown; createdAt: Date; likeCount: number; childCount: number; author: { id: string; username: string; displayName: string | null } },
+    liked: boolean,
+  ) {
+    return {
+      id: r.id, postId: r.postId, parentId: r.parentId, author: r.author, durationMs: r.durationMs, waveform: r.waveform, createdAt: r.createdAt,
+      counts: { likes: r.likeCount, replies: r.childCount }, viewer: { liked },
+    };
   }
 }

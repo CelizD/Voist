@@ -60,6 +60,41 @@ class InteractionsRepositoryImpl implements InteractionsRepository {
       });
 
   @override
+  Future<int> likeReply(String replyId) => _guard(() async {
+        final r =
+            await _dio.post<Map<String, dynamic>>('/replies/$replyId/like');
+        return r.data!['likes'] as int;
+      });
+
+  @override
+  Future<int> unlikeReply(String replyId) => _guard(() async {
+        final r =
+            await _dio.delete<Map<String, dynamic>>('/replies/$replyId/like');
+        return r.data!['likes'] as int;
+      });
+
+  @override
+  Future<ReplyPage> thread(String replyId, {String? cursor}) =>
+      _guard(() async {
+        final r = await _dio.get<Map<String, dynamic>>(
+            '/replies/$replyId/replies',
+            queryParameters: {
+              'limit': 50,
+              if (cursor != null) 'cursor': cursor
+            });
+        return ReplyPage.fromJson(r.data!);
+      });
+
+  @override
+  Future<Reply> createThreadReply(String replyId, String assetId) =>
+      _guard(() async {
+        final r = await _dio.post<Map<String, dynamic>>(
+            '/replies/$replyId/replies',
+            data: {'assetId': assetId});
+        return Reply.fromJson(r.data!);
+      });
+
+  @override
   Future<String> replyUrl(String replyId) => _guard(() async {
         final r =
             await _dio.post<Map<String, dynamic>>('/replies/$replyId/play');

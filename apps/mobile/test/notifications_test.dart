@@ -109,6 +109,7 @@ void main() {
       expect(s('FOLLOW_ACCEPTED'), 'Bob Rivera aceptó tu solicitud');
       expect(s('LIKE', title: 'Hola'), 'A Bob Rivera le gustó «Hola»');
       expect(s('REPLY'), 'Bob Rivera respondió a tu audio');
+      expect(s('REPLY_LIKE'), 'A Bob Rivera le gustó tu respuesta');
     });
 
     test('sin nombre usa el usuario y un tipo desconocido no rompe', () {

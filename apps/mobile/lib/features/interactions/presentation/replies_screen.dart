@@ -116,6 +116,7 @@ class RepliesScreen extends ConsumerWidget {
         },
       ),
       body: replies.when(
+        skipLoadingOnReload: true, // refrescar no cierra los hilos desplegados
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -132,6 +133,9 @@ class RepliesScreen extends ConsumerWidget {
                     key: Key('no-replies')));
           }
           final me = ref.watch(authControllerProvider).valueOrNull;
+          bool canDeleteReply(Reply x) =>
+              me != null &&
+              (me.id == x.authorId || me.username == post.authorUsername);
           return ListView(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 88),
             children: [
@@ -140,9 +144,9 @@ class RepliesScreen extends ConsumerWidget {
                   key: ValueKey(r.id),
                   reply: r,
                   // La autora de la respuesta o el autor del hilo pueden borrarla.
-                  canDelete: me != null &&
-                      (me.id == r.authorId ||
-                          me.username == post.authorUsername),
+                  canDelete: canDeleteReply(r),
+                  canDeleteReply: canDeleteReply,
+                  onChanged: () => ref.invalidate(repliesProvider(post.id)),
                   onDelete: () async {
                     try {
                       await ref
@@ -171,22 +175,146 @@ class RepliesScreen extends ConsumerWidget {
   }
 }
 
-/// Una respuesta: autora, borrar y un [VoiceClip] que pide la URL firmada al tocar.
-class ReplyTile extends ConsumerWidget {
-  const ReplyTile(
-      {super.key,
-      required this.reply,
-      required this.canDelete,
-      required this.onDelete});
+/// Una respuesta: autora, me gusta, responder, hilo desplegable y un [VoiceClip] que pide la URL
+/// firmada al tocar. Las del hilo ([isChild]) no muestran otro hilo: contestarlas cuelga de la principal.
+class ReplyTile extends ConsumerStatefulWidget {
+  const ReplyTile({
+    super.key,
+    required this.reply,
+    required this.canDelete,
+    required this.onDelete,
+    this.canDeleteReply,
+    this.onChanged,
+    this.isChild = false,
+  });
 
   final Reply reply;
   final bool canDelete;
   final VoidCallback onDelete;
 
+  /// Quién puede borrar las respuestas del hilo (la autora o el autor de la publicación).
+  final bool Function(Reply)? canDeleteReply;
+
+  /// El hilo cambió (nueva respuesta o borrada): la lista principal se refresca.
+  final VoidCallback? onChanged;
+  final bool isChild;
+
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final r = reply;
+  ConsumerState<ReplyTile> createState() => _ReplyTileState();
+}
+
+class _ReplyTileState extends ConsumerState<ReplyTile> {
+  late bool _liked = widget.reply.liked;
+  late int _likes = widget.reply.likes;
+  late int _replies = widget.reply.replies;
+  bool _busy = false;
+  bool _expanded = false;
+  bool _loadingThread = false;
+  String? _threadError;
+  List<Reply> _thread = const [];
+
+  Reply get r => widget.reply;
+
+  Future<void> _toggleLike() async {
+    if (_busy) return;
+    final was = _liked;
+    final wasCount = _likes;
+    setState(() {
+      _busy = true;
+      _liked = !was;
+      _likes = wasCount + (was ? -1 : 1);
+    });
+    try {
+      final repo = ref.read(interactionsRepositoryProvider);
+      final total =
+          was ? await repo.unlikeReply(r.id) : await repo.likeReply(r.id);
+      if (mounted) setState(() => _likes = total);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _liked = was;
+        _likes = wasCount;
+      });
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(toApiException(e).message)));
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _loadThread() async {
+    setState(() {
+      _loadingThread = true;
+      _threadError = null;
+    });
+    try {
+      final page = await ref.read(interactionsRepositoryProvider).thread(r.id);
+      if (mounted) {
+        setState(() {
+          _thread = page.items;
+          _replies = page.items.length;
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _threadError = toApiException(e).message);
+    } finally {
+      if (mounted) setState(() => _loadingThread = false);
+    }
+  }
+
+  Future<void> _toggleThread() async {
+    setState(() => _expanded = !_expanded);
+    if (_expanded) await _loadThread();
+  }
+
+  Future<void> _reply() async {
+    final sent = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => VoiceComposer(
+        purpose: 'REPLY',
+        max: maxReply,
+        hint: 'Toca para grabar tu respuesta (máx. 2 min)',
+        submit: (assetId) async {
+          await ref
+              .read(interactionsRepositoryProvider)
+              .createThreadReply(r.id, assetId);
+        },
+      ),
+    );
+    if (sent != true || !mounted) return;
+    // Una respuesta a una del hilo cuelga de la principal: la principal ya la muestra el padre.
+    if (widget.isChild) {
+      widget.onChanged?.call();
+    } else {
+      setState(() => _expanded = true);
+      await _loadThread();
+      widget.onChanged?.call();
+    }
+  }
+
+  Future<void> _deleteChild(Reply c) async {
+    try {
+      await ref.read(interactionsRepositoryProvider).deleteReply(c.id);
+      await _loadThread();
+      widget.onChanged?.call();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(toApiException(e).message)));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return Card(
+      margin: widget.isChild
+          ? const EdgeInsets.only(left: 16, top: 4, bottom: 4)
+          : null,
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -195,13 +323,13 @@ class ReplyTile extends ConsumerWidget {
             Row(children: [
               Expanded(
                   child: Text('${r.authorName} · @${r.authorUsername}',
-                      style: Theme.of(context).textTheme.labelLarge)),
-              if (canDelete)
+                      style: theme.textTheme.labelLarge)),
+              if (widget.canDelete)
                 IconButton(
                   key: Key('reply-delete-${r.id}'),
                   tooltip: 'Borrar respuesta',
                   icon: const Icon(Icons.delete_outline),
-                  onPressed: onDelete,
+                  onPressed: widget.onDelete,
                 ),
             ]),
             VoiceClip(
@@ -213,6 +341,61 @@ class ReplyTile extends ConsumerWidget {
               loadUrl: () =>
                   ref.read(interactionsRepositoryProvider).replyUrl(r.id),
             ),
+            Row(children: [
+              TextButton.icon(
+                key: Key('reply-like-${r.id}'),
+                onPressed: _toggleLike,
+                icon: Icon(_liked ? Icons.favorite : Icons.favorite_border,
+                    size: 18, color: _liked ? theme.colorScheme.error : null),
+                label: Text('$_likes', key: Key('reply-like-count-${r.id}')),
+              ),
+              TextButton.icon(
+                key: Key('reply-answer-${r.id}'),
+                onPressed: _reply,
+                icon: const Icon(Icons.reply, size: 18),
+                label: const Text('Responder'),
+              ),
+              if (!widget.isChild && _replies > 0)
+                TextButton(
+                  key: Key('reply-thread-${r.id}'),
+                  onPressed: _toggleThread,
+                  child: Text(_expanded
+                      ? 'Ocultar respuestas'
+                      : (_replies == 1
+                          ? '1 respuesta'
+                          : '$_replies respuestas')),
+                ),
+            ]),
+            if (_expanded) ...[
+              if (_loadingThread)
+                const Padding(
+                    padding: EdgeInsets.all(8),
+                    child: Center(
+                        child: CircularProgressIndicator(strokeWidth: 2))),
+              if (_threadError != null)
+                Row(children: [
+                  Expanded(
+                      child: Text(_threadError!,
+                          key: Key('thread-error-${r.id}'),
+                          style: TextStyle(color: theme.colorScheme.error))),
+                  TextButton(
+                      key: Key('thread-retry-${r.id}'),
+                      onPressed: _loadThread,
+                      child: const Text('Reintentar')),
+                ]),
+              for (final c in _thread)
+                ReplyTile(
+                  key: ValueKey(c.id),
+                  reply: c,
+                  isChild: true,
+                  canDelete: widget.canDeleteReply?.call(c) ?? false,
+                  onDelete: () => _deleteChild(c),
+                  onChanged: () async {
+                    await _loadThread();
+                    widget.onChanged?.call();
+                  },
+                ),
+            ],
           ],
         ),
       ),

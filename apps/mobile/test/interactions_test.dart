@@ -64,6 +64,55 @@ class FakeInteractions implements InteractionsRepository {
     items = items.where((r) => r.id != replyId).toList();
   }
 
+  // Hilos y me gusta en respuestas.
+  Object? replyLikeError;
+  int replyLikes = 0;
+  Map<String, List<Reply>> threads = {};
+  Object? threadError;
+
+  @override
+  Future<int> likeReply(String replyId) async {
+    calls.add('rlike:$replyId');
+    if (replyLikeError != null) throw replyLikeError!;
+    return ++replyLikes;
+  }
+
+  @override
+  Future<int> unlikeReply(String replyId) async {
+    calls.add('runlike:$replyId');
+    if (replyLikeError != null) throw replyLikeError!;
+    return --replyLikes;
+  }
+
+  @override
+  Future<ReplyPage> thread(String replyId, {String? cursor}) async {
+    calls.add('thread:$replyId');
+    if (threadError != null) throw threadError!;
+    return ReplyPage(List.of(threads[replyId] ?? const []), null);
+  }
+
+  @override
+  Future<Reply> createThreadReply(String replyId, String assetId) async {
+    calls.add('tcreate:$replyId:$assetId');
+    final r = Reply.fromJson(
+        {...replyJson('t${++created}', 'u1', 'ana'), 'parentId': replyId});
+    threads = {
+      ...threads,
+      replyId: [...(threads[replyId] ?? const []), r]
+    };
+    // La principal pasa a tener una respuesta más.
+    items = [
+      for (final x in items)
+        x.id == replyId
+            ? Reply.fromJson({
+                ...replyJson(x.id, x.authorId, x.authorUsername),
+                'counts': {'likes': x.likes, 'replies': x.replies + 1}
+              })
+            : x
+    ];
+    return r;
+  }
+
   @override
   Future<String> replyUrl(String replyId) async {
     calls.add('url:$replyId');
@@ -71,13 +120,22 @@ class FakeInteractions implements InteractionsRepository {
   }
 }
 
-Reply reply(String id, String authorId, String username) => Reply.fromJson({
+Map<String, dynamic> replyJson(String id, String authorId, String username,
+        {int likes = 0, int replies = 0, bool liked = false}) =>
+    {
       'id': id,
       'postId': 'p1',
       'author': {'id': authorId, 'username': username, 'displayName': null},
       'durationMs': 7000,
       'waveform': [10, 50, 90],
-    });
+      'counts': {'likes': likes, 'replies': replies},
+      'viewer': {'liked': liked},
+    };
+
+Reply reply(String id, String authorId, String username,
+        {int likes = 0, int replies = 0, bool liked = false}) =>
+    Reply.fromJson(replyJson(id, authorId, username,
+        likes: likes, replies: replies, liked: liked));
 
 class StubUpload extends UploadService {
   StubUpload() : super(Dio(), Dio());
@@ -275,6 +333,104 @@ void main() {
       await t.pumpAndSettle();
       expect(upload.purposes, ['REPLY']); // una sola subida
       expect(repo.created, 1);
+    });
+
+    testWidgets(
+        'me gusta en una respuesta: optimista, total del servidor y revierte si falla',
+        (t) async {
+      await pumpReplies(t, post(),
+          items: [reply('r1', 'u9', 'cami', likes: 2)]);
+      expect(find.text('2'), findsOneWidget);
+      repo.replyLikes = 2;
+      await t.tap(find.byKey(const Key('reply-like-r1')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reply-like-count-r1')), findsOneWidget);
+      expect(find.text('3'), findsOneWidget);
+      expect(find.byIcon(Icons.favorite), findsOneWidget);
+      await t.tap(find.byKey(const Key('reply-like-r1')));
+      await t.pumpAndSettle();
+      expect(repo.calls, containsAllInOrder(['rlike:r1', 'runlike:r1']));
+      expect(find.text('2'), findsOneWidget);
+
+      repo.replyLikeError = const ApiException('sin red');
+      await t.tap(find.byKey(const Key('reply-like-r1')));
+      await t.pumpAndSettle();
+      expect(find.text('2'), findsOneWidget); // revertido
+      expect(find.text('sin red'), findsOneWidget);
+    });
+
+    testWidgets('una respuesta ya marcada empieza con el corazón lleno',
+        (t) async {
+      await pumpReplies(t, post(),
+          items: [reply('r1', 'u9', 'cami', likes: 1, liked: true)]);
+      expect(find.byIcon(Icons.favorite), findsOneWidget);
+    });
+
+    testWidgets('el hilo se despliega al pedirlo y se oculta', (t) async {
+      await pumpReplies(t, post(),
+          items: [reply('r1', 'u9', 'cami', replies: 2)]);
+      repo.threads = {
+        'r1': [reply('c1', 'u8', 'dani'), reply('c2', 'u7', 'eva')]
+      };
+      expect(repo.calls, isNot(contains('thread:r1'))); // nada se precarga
+      expect(find.text('2 respuestas'), findsOneWidget);
+      await t.tap(find.byKey(const Key('reply-thread-r1')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reply-play-c1')), findsOneWidget);
+      expect(find.byKey(const Key('reply-play-c2')), findsOneWidget);
+      await t.tap(find.byKey(const Key('reply-thread-r1')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reply-play-c1')), findsNothing);
+    });
+
+    testWidgets('error al cargar el hilo con reintento', (t) async {
+      await pumpReplies(t, post(),
+          items: [reply('r1', 'u9', 'cami', replies: 1)]);
+      repo.threadError = const ApiException('sin red');
+      await t.tap(find.byKey(const Key('reply-thread-r1')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('thread-error-r1')), findsOneWidget);
+      repo.threadError = null;
+      repo.threads = {
+        'r1': [reply('c1', 'u8', 'dani')]
+      };
+      await t.tap(find.byKey(const Key('thread-retry-r1')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reply-play-c1')), findsOneWidget);
+    });
+
+    testWidgets('responder a una respuesta: sube como REPLY y muestra el hilo',
+        (t) async {
+      await pumpReplies(t, post(), items: [reply('r1', 'u9', 'cami')]);
+      await t.tap(find.byKey(const Key('reply-answer-r1')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('reply-record')));
+      await t.pump();
+      await t.tap(find.byKey(const Key('reply-stop')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('reply-send')));
+      await t.pumpAndSettle();
+      expect(upload.purposes, ['REPLY']);
+      expect(repo.calls, contains('tcreate:r1:asset-r1'));
+      expect(find.byKey(const Key('reply-play-t1')), findsOneWidget);
+      expect(find.text('Ocultar respuestas'), findsOneWidget);
+    });
+
+    testWidgets(
+        'en el hilo, la autora y el autor de la publicación pueden borrar',
+        (t) async {
+      await pumpReplies(t, post(author: 'bob'),
+          items: [reply('r1', 'u9', 'cami', replies: 2)]);
+      repo.threads = {
+        'r1': [reply('c1', 'u1', 'ana'), reply('c2', 'u7', 'eva')]
+      };
+      await t.tap(find.byKey(const Key('reply-thread-r1')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reply-delete-c1')), findsOneWidget); // mía
+      expect(find.byKey(const Key('reply-delete-c2')), findsNothing); // ajena
+      await t.tap(find.byKey(const Key('reply-delete-c1')));
+      await t.pumpAndSettle();
+      expect(repo.calls, contains('delete:c1'));
     });
 
     testWidgets('sin permiso de micrófono muestra el aviso', (t) async {

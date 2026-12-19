@@ -4,6 +4,7 @@ enum NotificationKind {
   followAccepted,
   like,
   reply,
+  replyLike,
   unknown;
 
   static NotificationKind parse(String? s) => switch (s) {
@@ -12,6 +13,7 @@ enum NotificationKind {
         'FOLLOW_ACCEPTED' => followAccepted,
         'LIKE' => like,
         'REPLY' => reply,
+        'REPLY_LIKE' => replyLike,
         _ => unknown,
       };
 }
@@ -67,13 +69,16 @@ class AppNotification {
       NotificationKind.followAccepted => '$actor aceptó tu solicitud',
       NotificationKind.like => 'A $actor le gustó$t',
       NotificationKind.reply => '$actor respondió a$t',
+      NotificationKind.replyLike => 'A $actor le gustó tu respuesta',
       NotificationKind.unknown => '$actor tiene novedades',
     };
   }
 
   /// Los de tipo seguidor llevan al perfil; me gusta y respuestas, a la publicación.
   bool get opensPost =>
-      (kind == NotificationKind.like || kind == NotificationKind.reply) &&
+      (kind == NotificationKind.like ||
+          kind == NotificationKind.reply ||
+          kind == NotificationKind.replyLike) &&
       postId != null;
 }
 

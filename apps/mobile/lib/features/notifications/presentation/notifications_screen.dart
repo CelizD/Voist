@@ -23,6 +23,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         NotificationKind.followAccepted => Icons.how_to_reg,
         NotificationKind.like => Icons.favorite,
         NotificationKind.reply => Icons.mic,
+        NotificationKind.replyLike => Icons.favorite_border,
         NotificationKind.unknown => Icons.notifications,
       };
 

@@ -17,7 +17,7 @@ export interface NotifyInput {
 }
 
 const dedupeKey = (n: NotifyInput) =>
-  n.type === 'LIKE' ? `LIKE:${n.actorId}:${n.postId}` : n.type === 'REPLY' ? `REPLY:${n.replyId}` : `${n.type}:${n.actorId}`;
+  n.type === 'LIKE' ? `LIKE:${n.actorId}:${n.postId}` : n.type === 'REPLY' ? `REPLY:${n.replyId}` : n.type === 'REPLY_LIKE' ? `REPLY_LIKE:${n.actorId}:${n.replyId}` : `${n.type}:${n.actorId}`;
 
 @Injectable()
 export class NotificationsService {
@@ -88,6 +88,7 @@ export class NotificationsService {
       FOLLOW_ACCEPTED: `${who} aceptó tu solicitud`,
       LIKE: `A ${who} le gustó tu audio`,
       REPLY: `${who} respondió a tu audio`,
+      REPLY_LIKE: `A ${who} le gustó tu respuesta`,
     };
     return {
       title: 'voist.',

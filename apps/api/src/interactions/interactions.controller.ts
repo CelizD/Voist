@@ -40,6 +40,22 @@ export class InteractionsController {
     return this.svc.listReplies(req.user.sub, id, q.cursor, q.limit);
   }
 
+  @Post('replies/:id/replies') @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  threadReply(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateReplyDto) {
+    return this.svc.createThreadReply(req.user.sub, id, dto.assetId);
+  }
+
+  @Get('replies/:id/replies')
+  thread(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Query() q: PageDto) {
+    return this.svc.listThread(req.user.sub, id, q.cursor, q.limit);
+  }
+
+  @Post('replies/:id/like') @HttpCode(200) @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  likeReply(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.likeReply(req.user.sub, id); }
+
+  @Delete('replies/:id/like') @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  unlikeReply(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.unlikeReply(req.user.sub, id); }
+
   @Delete('replies/:id') @HttpCode(204)
   async removeReply(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { await this.svc.deleteReply(req.user.sub, id); }
 

@@ -147,6 +147,13 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Pruebas: 10 e2e nuevas en PostgreSQL real (mutaciones comprobadas en contador de likes y permiso de borrado) y 12 de Flutter (86 en total)
 - [ ] Pendiente: hilos (respuestas a respuestas), likes en respuestas, notificaciones, límites anti-abuso más finos, reportar/moderar (F-moderación). Las respuestas son siempre de escucha ilimitada y se oyen con URL firmada (sin OneListen). No pude releer las páginas de F08 del plan: conviene revisarlo contra él.
 
+## Hilos y me gusta en respuestas
+- [x] Me gusta en respuestas: `POST/DELETE /v1/replies/:id/like` (idempotente, contador real, mismas reglas de visibilidad y bloqueo), `counts.likes` y `viewer.liked` en cada respuesta, aviso `REPLY_LIKE` una vez por persona y respuesta
+- [x] Hilos de **un solo nivel**: `POST /v1/replies/:id/replies` y `GET /v1/replies/:id/replies`. Contestar a una respuesta del hilo cuelga de la principal; la lista de la publicación solo trae principales (con `counts.replies`); `post.replyCount` cuenta todas. Borrar una principal se lleva su hilo; borrar una del hilo ajusta contadores. Avisa a quien se contestó y, si es otra persona, al autor de la publicación
+- [x] Cliente: corazón por respuesta (optimista, revierte), «Responder» (misma grabadora), hilo desplegable bajo cada respuesta y borrar en el hilo (autora o autor de la publicación)
+- [x] Pruebas: 6 e2e nuevas (mutación comprobada en el filtro de principales) y 6 de Flutter; migración 0011
+- [ ] Pendiente: anidar más de un nivel; paginación del hilo en el cliente (pide hasta 50); el aviso de respuesta a una respuesta abre la publicación, no el hilo; la lista de respuestas principales no se ordena por me gusta
+
 ## F09 Notificaciones
 - [x] Modelo `Notification` (migración 0009) con clave de deduplicación: seguir, solicitud, solicitud aceptada, me gusta (una por persona y publicación) y respuesta; nunca a uno mismo, ni con bloqueos en ningún sentido, ni de personas silenciadas
 - [x] `GET /v1/notifications` (cursor; oculta actores borrados/bloqueados y publicaciones que ya no se ven), `GET /unread-count`, `POST /read` (solo las propias), dispositivos push `POST/DELETE /notifications/devices` (máx. 10 por persona; un token cambia de dueño si otra cuenta inicia sesión en el mismo móvil)
