@@ -19,7 +19,7 @@
 - [x] F02.07 Listado de sesiones y cierre global · F02.08 Aceptación de términos
 - [x] F02.09 Eliminación de cuenta (borrado lógico)
 - [x] F02.10 Límite de intentos (throttler) · F02.11 Roles con jerarquía
-- [x] Correo real con Resend (`RESEND_API_KEY`, `MAIL_FROM`); sin clave solo registra en el log. Pendiente: página/deep link que abra `/verify-email?token=` y `/reset-password?token=`.
+- [x] Correo real con Resend (`RESEND_API_KEY`, `MAIL_FROM`); sin clave solo registra en el log. Los enlaces `APP_URL/verify-email?token=` y `/reset-password?token=` abren páginas servidas por la propia API (`web.controller.ts`): un GET no gasta el token (los antivirus abren los enlaces), hay que pulsar el botón; el token se quita de la URL y la CSP no admite nada externo. `APP_URL` debe apuntar a la API (o a un proxy que sirva esas rutas). Pendiente: deep link para abrirlos directamente en la app (requiere dominio y `assetlinks.json`/`apple-app-site-association`).
 
 ## F03 Perfiles y red social (API)
 - [x] F03.01 Perfil y edición · F03.02 username único · F03.04 bio de texto

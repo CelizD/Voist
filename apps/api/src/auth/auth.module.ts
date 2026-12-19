@@ -1,3 +1,4 @@
+import { WebController } from './web.controller';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
@@ -18,7 +19,7 @@ import { OIDC_VERIFIERS, buildVerifiersFromEnv } from './oidc.verifier';
       },
     }),
   ],
-  controllers: [AuthController],
+  controllers: [AuthController, WebController],
   providers: [{ provide: OIDC_VERIFIERS, useFactory: buildVerifiersFromEnv }, AuthService, JwtAuthGuard, OptionalJwtGuard, RolesGuard],
   exports: [AuthService, JwtAuthGuard, OptionalJwtGuard, RolesGuard],
 })

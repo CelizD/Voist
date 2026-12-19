@@ -1129,4 +1129,17 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       await api().post(`/v1/conversations/${c.id}/messages`).set(auth('dani')).send({ assetId: a.id }).expect(429);
     });
   });
+
+  describe('páginas web de los correos', () => {
+    it('verify-email y reset-password sirven HTML sin gastar el token y con cabeceras seguras', async () => {
+      for (const path of ['/verify-email', '/reset-password']) {
+        const r = await api().get(`${path}?token=${'x'.repeat(32)}`).expect(200);
+        expect(r.headers['content-type']).toMatch(/text\/html/);
+        expect(r.headers['cache-control']).toBe('no-store');
+        expect(r.headers['content-security-policy']).toContain("default-src 'none'");
+        expect(r.text).toContain('/v1/auth/' + path.slice(1));
+        expect(r.text).not.toContain('x'.repeat(32)); // el token no se refleja en la página
+      }
+    });
+  });
 });
