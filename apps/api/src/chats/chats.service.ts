@@ -114,10 +114,14 @@ export class ChatsService {
   }
 
   /** Mis conversaciones con mensajes (sin las solicitudes que me han hecho), las más recientes primero. */
-  async list(userId: string, cursor?: string, limit?: number) {
+  async list(userId: string, cursor?: string, limit?: number, archived = false) {
     return this.page(userId, {
-      // Una solicitud recibida (pendiente o rechazada) vive en su propia bandeja.
-      NOT: { AND: [{ requestStatus: { in: ['PENDING', 'DECLINED'] } }, { requesterId: { not: userId } }] },
+      AND: [
+        // Una solicitud recibida (pendiente o rechazada) vive en su propia bandeja.
+        { NOT: { AND: [{ requestStatus: { in: ['PENDING', 'DECLINED'] } }, { requesterId: { not: userId } }] } },
+        // Las archivadas (F09.12) salen de la bandeja y tienen su propia lista.
+        archived ? { userStates: { some: { userId, archived: true } } } : { userStates: { none: { userId, archived: true } } },
+      ],
     }, cursor, limit);
   }
 
@@ -142,6 +146,7 @@ export class ChatsService {
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
     const page = rows.slice(0, take);
+    const st = await this.states(userId, page.map((c) => c.id));
     const items = await Promise.all(page.map(async (c) => {
       const [last, unread] = await Promise.all([
         this.prisma.message.findFirst({
@@ -152,11 +157,32 @@ export class ChatsService {
       ]);
       return {
         id: c.id, with: c.userAId === userId ? c.userB : c.userA, unread, state: chatState(c, userId),
+        muted: st.get(c.id)?.muted ?? false, archived: st.get(c.id)?.archived ?? false,
         lastMessage: last ? { id: last.id, mine: last.senderId === userId, durationMs: last.durationMs, createdAt: last.createdAt } : null,
         lastMessageAt: c.lastMessageAt,
       };
     }));
     return { items, nextCursor: rows.length > take ? page[page.length - 1].id : null };
+  }
+
+  /** Silencio y archivo que esta persona puso a cada conversación. */
+  private async states(userId: string, ids: string[]) {
+    const rows = ids.length ? await this.prisma.conversationUserState.findMany({ where: { userId, conversationId: { in: ids } } }) : [];
+    return new Map(rows.map((r) => [r.conversationId, r]));
+  }
+
+  /**
+   * Silenciar (sin push ni suma a la insignia) y archivar (fuera de la bandeja) son privados de cada persona.
+   * Una conversación archivada vuelve a la bandeja cuando llega un mensaje nuevo, salvo que esté silenciada.
+   */
+  async setSettings(userId: string, conversationId: string, dto: { muted?: boolean; archived?: boolean }) {
+    await this.mine(userId, conversationId);
+    const data = { ...(dto.muted !== undefined ? { muted: dto.muted } : {}), ...(dto.archived !== undefined ? { archived: dto.archived } : {}) };
+    const s = await this.prisma.conversationUserState.upsert({
+      where: { conversationId_userId: { conversationId, userId } }, create: { conversationId, userId, ...data }, update: data,
+    });
+    this.realtime.emit(userId, { type: 'conversation', conversationId }); // sus otros dispositivos
+    return { muted: s.muted, archived: s.archived };
   }
 
   /** Total de mensajes sin oír, para la insignia de la pestaña. */
@@ -182,7 +208,9 @@ export class ChatsService {
       }
       visible.push(c);
     }
-    const counts = await Promise.all(visible.map((c) => this.prisma.message.count({ where: this.unreadWhere(c, userId) })));
+    // Lo silenciado no suma a la insignia (sigue marcado como no oído dentro de la bandeja).
+    const st = await this.states(userId, visible.map((c) => c.id));
+    const counts = await Promise.all(visible.filter((c) => !st.get(c.id)?.muted).map((c) => this.prisma.message.count({ where: this.unreadWhere(c, userId) })));
     return { count: counts.reduce((a, b) => a + b, 0), requests };
   }
 
@@ -201,13 +229,23 @@ export class ChatsService {
       const marked = await this.prisma.message.updateMany({ where: { conversationId, senderId: { not: userId }, deliveredAt: null, deletedAt: null }, data: { deliveredAt: new Date() } });
       if (marked.count > 0) this.realtime.emit(this.other(c, userId), { type: 'delivered', conversationId });
     }
-    const items = rows.slice(0, take).map((m) => this.view(m, userId));
+    const items = await this.viewMany(rows.slice(0, take), userId);
     return { items, nextCursor: rows.length > take ? items[items.length - 1].id : null, state: chatState(c, userId) };
   }
 
-  async send(userId: string, conversationId: string, assetId: string) {
+  /**
+   * Envía un mensaje. `clientId` (F09.16) lo genera el dispositivo: si la red falla y reintenta con el mismo,
+   * se devuelve el mensaje ya creado en vez de duplicarlo. `replyToId` (F09.09) responde a un mensaje concreto.
+   */
+  async send(userId: string, conversationId: string, assetId: string, opts: { clientId?: string; replyToId?: string } = {}) {
     const c = await this.mine(userId, conversationId);
     const otherId = this.other(c, userId);
+    const again = await this.sentBefore(userId, conversationId, opts.clientId, c);
+    if (again) return again;
+    if (opts.replyToId) {
+      const target = await this.prisma.message.count({ where: { id: opts.replyToId, conversationId, deletedAt: null } });
+      if (!target) throw new BadRequestException('El mensaje al que respondes ya no existe');
+    }
     if (await this.isBlocked(userId, otherId)) throw new ForbiddenException('No puedes enviar mensajes a esta persona');
     // Solicitudes de mensaje: quien escribe a quien no le sigue queda «pendiente» y con tope hasta que acepten.
     const awaiting = c.requestStatus !== 'NONE' && c.requesterId === userId;
@@ -239,7 +277,7 @@ export class ChatsService {
         const m = await tx.message.create({
           data: {
             conversationId, senderId: userId, assetId: asset.id, audioKey: asset.key!, durationMs: asset.durationMs!,
-            waveform: asset.waveform ?? undefined,
+            waveform: asset.waveform ?? undefined, clientId: opts.clientId, replyToId: opts.replyToId,
           },
         });
         // Quien envía ya "leyó" hasta aquí.
@@ -259,10 +297,18 @@ export class ChatsService {
       this.realtime.emit(userId, { type: 'message', conversationId }); // otros dispositivos de quien envía
       // Una solicitud no hace sonar el móvil de quien no la ha aceptado (evita el spam); se ve en su bandeja de solicitudes.
       const stillRequest = (nextRequest ?? c).requestStatus !== 'NONE';
-      if (!stillRequest) await this.notifications.pushMessage(otherId, userId, conversationId);
-      return { ...this.view(delivered, userId), state: chatState(after, userId) };
+      const theirs = (await this.states(otherId, [conversationId])).get(conversationId);
+      // Un mensaje nuevo saca la conversación del archivo (salvo que la hayan silenciado) y no suena si está silenciada.
+      if (theirs?.archived && !theirs.muted) {
+        await this.prisma.conversationUserState.update({ where: { conversationId_userId: { conversationId, userId: otherId } }, data: { archived: false } });
+      }
+      if (!stillRequest && !theirs?.muted) await this.notifications.pushMessage(otherId, userId, conversationId);
+      return { ...(await this.viewMany([delivered], userId))[0], state: chatState(after, userId) };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
+        // Dos envíos simultáneos con el mismo clientId: gana uno y el otro devuelve ese mismo mensaje.
+        const dup = await this.sentBefore(userId, conversationId, opts.clientId, c);
+        if (dup) return dup;
         throw new BadRequestException('Ese audio ya se envió');
       }
       throw e;
@@ -294,6 +340,7 @@ export class ChatsService {
       where: { id: conversationId },
       data: c.userAId === userId ? { lastReadAtA: new Date() } : { lastReadAtB: new Date() },
     });
+    this.realtime.emit(userId, { type: 'conversation', conversationId }); // otros dispositivos actualizan su insignia
   }
 
   /** Solo quien lo envió puede borrarlo (borrado lógico). */
@@ -302,6 +349,8 @@ export class ChatsService {
     if (!m) throw new NotFoundException('Mensaje no encontrado');
     if (m.senderId !== userId) throw new ForbiddenException('Solo puedes borrar tus mensajes');
     await this.prisma.message.updateMany({ where: { id: messageId, deletedAt: null }, data: { deletedAt: new Date() } });
+    const c = await this.prisma.conversation.findUnique({ where: { id: m.conversationId } });
+    if (c) for (const u of [c.userAId, c.userBId]) this.realtime.emit(u, { type: 'message', conversationId: c.id });
   }
 
   /** URL firmada de corta vida; solo las dos personas de la conversación y mientras no haya bloqueo. */
@@ -320,6 +369,30 @@ export class ChatsService {
       url: await this.storage.presignGet(m.audioKey, MESSAGE_URL_TTL_S),
       expiresInSeconds: MESSAGE_URL_TTL_S,
     };
+  }
+
+  /** Mensaje ya creado con este `clientId` (reintento); 409 si ese identificador se usó en otra conversación. */
+  private async sentBefore(userId: string, conversationId: string, clientId: string | undefined, c: Conv) {
+    if (!clientId) return null;
+    const m = await this.prisma.message.findUnique({ where: { senderId_clientId: { senderId: userId, clientId } } });
+    if (!m) return null;
+    if (m.conversationId !== conversationId) throw new ConflictException('Ese identificador ya se usó en otra conversación');
+    return { ...(await this.viewMany([m], userId))[0], state: chatState(c, userId) };
+  }
+
+  /** Vistas de varios mensajes, con la tarjeta del mensaje al que responden (o `unavailable` si se borró). */
+  private async viewMany(rows: (Parameters<ChatsService['view']>[0] & { replyToId?: string | null })[], me: string) {
+    const ids = [...new Set(rows.map((r) => r.replyToId).filter((x): x is string => !!x))];
+    const targets = ids.length
+      ? await this.prisma.message.findMany({ where: { id: { in: ids } }, select: { id: true, senderId: true, durationMs: true, deletedAt: true } })
+      : [];
+    const t = new Map(targets.map((x) => [x.id, x]));
+    return rows.map((m) => {
+      const v = this.view(m, me);
+      if (!m.replyToId) return v;
+      const x = t.get(m.replyToId);
+      return { ...v, replyTo: x && !x.deletedAt ? { id: x.id, mine: x.senderId === me, durationMs: x.durationMs } : { id: m.replyToId, unavailable: true } };
+    });
   }
 
   private view(m: { id: string; conversationId: string; senderId: string; durationMs: number; waveform: unknown; createdAt: Date; deliveredAt: Date | null; playedAt: Date | null }, me: string) {

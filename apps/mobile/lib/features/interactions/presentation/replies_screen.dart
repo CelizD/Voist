@@ -553,8 +553,15 @@ class VoiceClip extends ConsumerStatefulWidget {
     required this.waveform,
     required this.duration,
     required this.loadUrl,
+    this.autoStart = false,
+    this.onCompleted,
   });
 
+  /// Empieza a sonar solo (reproducción consecutiva en chats).
+  final bool autoStart;
+
+  /// Se llama cuando el audio termina de sonar.
+  final VoidCallback? onCompleted;
   final String tag;
   final Key playKey;
   final Key errorKey;
@@ -576,6 +583,26 @@ class _VoiceClipState extends ConsumerState<VoiceClip> {
   String? _error;
 
   String get _tag => widget.tag;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.autoStart) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_playing) _toggle();
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(VoiceClip old) {
+    super.didUpdateWidget(old);
+    if (widget.autoStart && !old.autoStart && !_playing) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_playing) _toggle();
+      });
+    }
+  }
 
   Future<void> _toggle() async {
     if (_loading) return;
@@ -605,6 +632,7 @@ class _VoiceClipState extends ConsumerState<VoiceClip> {
           }
           // Al terminar, la URL puede haber caducado: la próxima vez se pide otra.
           _disposeEngine();
+          widget.onCompleted?.call();
         });
         await e.load(url);
       }

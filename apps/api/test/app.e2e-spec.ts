@@ -2085,4 +2085,96 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(play.body.url ?? '').not.toContain(orig.id);
     });
   });
+  describe('chats: responder, silenciar/archivar e idempotencia (F09.09, .12, .15, .16)', () => {
+    let ip = 0;
+    const conv = async (a: string, b: string) => (await api().post('/v1/conversations').set(auth(a)).set('X-Forwarded-For', `10.5.0.${++ip}`).send({ username: b }).expect(200)).body.id as string;
+    const send = async (as: string, id: string, body: Record<string, unknown> = {}, status = 201) => {
+      const a = await asset(ids[as], { purpose: 'MESSAGE', durationMs: 3000 });
+      return api().post(`/v1/conversations/${id}/messages`).set(auth(as)).set('X-Forwarded-For', `10.6.0.${++ip}`).send({ assetId: a.id, ...body }).expect(status);
+    };
+    const list = async (as: string, q = '') => (await api().get(`/v1/conversations${q}`).set(auth(as)).expect(200)).body.items;
+    const badge = async (as: string) => (await api().get('/v1/conversations/unread-count').set(auth(as)).expect(200)).body.count;
+    const settings = async (as: string, id: string, body: Record<string, unknown>) =>
+      (await api().patch(`/v1/conversations/${id}/settings`).set(auth(as)).send(body).expect(200)).body;
+
+    beforeAll(async () => {
+      const users = ['f9lupe', 'f9mario', 'f9nora', 'f9omar', 'f9pita', 'f9quin', 'f9rene', 'f9sol'];
+      for (const u of users) await seedUser(u);
+      // Todos se siguen por parejas para que no sean solicitudes de mensaje.
+      for (const [a, b] of [['f9lupe', 'f9mario'], ['f9nora', 'f9omar'], ['f9pita', 'f9quin'], ['f9rene', 'f9sol'], ['f9lupe', 'f9nora']]) {
+        for (const [x, y] of [[a, b], [b, a]]) await db.follow.create({ data: { followerId: ids[x], followingId: ids[y], status: 'ACCEPTED' } });
+      }
+      app.getHttpAdapter().getInstance().set('trust proxy', true);
+    });
+
+    it('responder a un mensaje concreto: tarjeta, solo de la misma conversación y «no disponible» si se borra', async () => {
+      const c = await conv('f9lupe', 'f9mario');
+      const first = (await send('f9lupe', c)).body;
+      const answer = (await send('f9mario', c, { replyToId: first.id })).body;
+      expect(answer.replyTo).toEqual({ id: first.id, mine: false, durationMs: 3000 });
+      const seen = (await api().get(`/v1/conversations/${c}/messages`).set(auth('f9lupe')).expect(200)).body.items;
+      expect(seen.find((m: any) => m.id === answer.id).replyTo).toEqual({ id: first.id, mine: true, durationMs: 3000 });
+      await send('f9mario', c, { replyToId: '00000000-0000-4000-8000-000000000000' }, 400);
+      const foreign = (await send('f9nora', await conv('f9nora', 'f9omar'))).body;
+      await send('f9mario', c, { replyToId: foreign.id }, 400); // de otra conversación
+      await api().delete(`/v1/messages/${first.id}`).set(auth('f9lupe')).expect(204);
+      const after = (await api().get(`/v1/conversations/${c}/messages`).set(auth('f9mario')).expect(200)).body.items;
+      expect(after.find((m: any) => m.id === answer.id).replyTo).toEqual({ id: first.id, unavailable: true });
+      await send('f9mario', c, { replyToId: first.id }, 400); // ya borrado
+    });
+
+    it('reintentar con el mismo clientId no duplica; simultáneos devuelven el mismo; otra conversación es 409', async () => {
+      const c = await conv('f9lupe', 'f9mario');
+      const a = await asset(ids.f9lupe, { purpose: 'MESSAGE', durationMs: 3000 });
+      const post = (cid: string, assetId: string, to = c) => api().post(`/v1/conversations/${to}/messages`).set(auth('f9lupe')).set('X-Forwarded-For', `10.6.1.${++ip}`).send({ assetId, clientId: cid });
+      const r1 = (await post('dev1-0001-aaaa', a.id).expect(201)).body;
+      const r2 = (await post('dev1-0001-aaaa', a.id).expect(201)).body;
+      expect(r2.id).toBe(r1.id);
+      expect(await db.message.count({ where: { senderId: ids.f9lupe, clientId: 'dev1-0001-aaaa' } })).toBe(1);
+      const b = await asset(ids.f9lupe, { purpose: 'MESSAGE', durationMs: 3000 });
+      const race = await Promise.all([1, 2, 3, 4].map(() => post('dev1-0002-bbbb', b.id)));
+      expect(race.every((x) => x.status === 201)).toBe(true);
+      expect(new Set(race.map((x) => x.body.id)).size).toBe(1);
+      expect(await db.message.count({ where: { senderId: ids.f9lupe, clientId: 'dev1-0002-bbbb' } })).toBe(1);
+      const other = await conv('f9lupe', 'f9nora');
+      const x = await asset(ids.f9lupe, { purpose: 'MESSAGE', durationMs: 3000 });
+      await post('dev1-0001-aaaa', x.id, other).expect(409);
+      await send('f9lupe', c, { clientId: 'x' }, 400);
+      await send('f9lupe', c, { clientId: 'con espacios y símbolos!' }, 400);
+    });
+
+    it('silenciar: sigue en la bandeja, no suma a la insignia y es privado', async () => {
+      const c = await conv('f9pita', 'f9quin');
+      await send('f9pita', c);
+      await send('f9pita', c);
+      expect(await badge('f9quin')).toBe(2);
+      expect(await settings('f9quin', c, { muted: true })).toEqual({ muted: true, archived: false });
+      expect(await badge('f9quin')).toBe(0);
+      const item = (await list('f9quin')).find((i: any) => i.id === c);
+      expect(item).toMatchObject({ muted: true, archived: false, unread: 2 });
+      expect((await list('f9pita')).find((i: any) => i.id === c)).toMatchObject({ muted: false }); // lo de quin es de quin
+      expect(await settings('f9quin', c, { muted: false })).toMatchObject({ muted: false });
+      expect(await badge('f9quin')).toBe(2);
+      await api().patch(`/v1/conversations/${c}/settings`).set(auth('f9sol')).send({ muted: true }).expect(404); // ajena
+      await api().patch(`/v1/conversations/${c}/settings`).set(auth('f9quin')).send({ muted: 'si' }).expect(400);
+    });
+
+    it('archivar: sale de la bandeja, vuelve con un mensaje nuevo salvo que esté silenciada', async () => {
+      const c = await conv('f9rene', 'f9sol');
+      await send('f9rene', c);
+      await settings('f9sol', c, { archived: true });
+      expect((await list('f9sol')).map((i: any) => i.id)).not.toContain(c);
+      expect((await list('f9sol', '?archived=true')).map((i: any) => i.id)).toEqual([c]);
+      expect((await list('f9rene')).map((i: any) => i.id)).toContain(c); // quien escribió la sigue viendo
+      await send('f9rene', c); // un mensaje nuevo la desarchiva
+      expect((await list('f9sol')).map((i: any) => i.id)).toContain(c);
+      expect((await list('f9sol', '?archived=true'))).toEqual([]);
+      // archivada y silenciada: se queda archivada
+      await settings('f9sol', c, { archived: true, muted: true });
+      await send('f9rene', c);
+      expect((await list('f9sol')).map((i: any) => i.id)).not.toContain(c);
+      expect((await list('f9sol', '?archived=true')).map((i: any) => i.id)).toEqual([c]);
+      await api().get('/v1/conversations?archived=quizas').set(auth('f9sol')).expect(400);
+    });
+  });
 });

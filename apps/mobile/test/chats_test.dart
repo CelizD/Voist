@@ -26,9 +26,15 @@ import 'player_test.dart' show FakeEngine;
 import 'support/fakes.dart';
 
 Map<String, dynamic> msg(String id,
-        {bool mine = false, int ms = 4000, String? status}) =>
+        {bool mine = false,
+        int ms = 4000,
+        String? status,
+        bool? listened,
+        Map<String, dynamic>? replyTo}) =>
     {
       if (status != null) 'status': status,
+      if (listened != null) 'listened': listened,
+      if (replyTo != null) 'replyTo': replyTo,
       'id': id,
       'conversationId': 'c1',
       'mine': mine,
@@ -72,12 +78,28 @@ class FakeChats implements ChatsRepository {
   Object? sendError;
   Object? openError;
   int sent = 0;
+  final sends = <Map<String, String?>>[];
 
   @override
-  Future<ConversationPage> conversations({String? cursor}) async {
+  Future<ConversationPage> conversations(
+      {String? cursor, bool archived = false}) async {
     if (listError != null) throw listError!;
-    return ConversationPage(
-        [for (final c in convs) ConversationSummary.fromJson(c)], null);
+    return ConversationPage([
+      for (final c in convs)
+        if ((c['archived'] as bool? ?? false) == archived)
+          ConversationSummary.fromJson(c)
+    ], null);
+  }
+
+  @override
+  Future<void> setSettings(String conversationId,
+      {bool? muted, bool? archived}) async {
+    calls.add('settings:$conversationId:muted=$muted:archived=$archived');
+    for (final c in convs) {
+      if (c['id'] != conversationId) continue;
+      if (muted != null) c['muted'] = muted;
+      if (archived != null) c['archived'] = archived;
+    }
   }
 
   List<Map<String, dynamic>> requestItems = [];
@@ -114,8 +136,10 @@ class FakeChats implements ChatsRepository {
           {'items': messagesNewestFirst, 'nextCursor': null, 'state': state});
 
   @override
-  Future<ChatMessage> send(String conversationId, String assetId) async {
+  Future<ChatMessage> send(String conversationId, String assetId,
+      {String? clientId, String? replyToId}) async {
     calls.add('send:$assetId');
+    sends.add({'clientId': clientId, 'replyToId': replyToId});
     if (sendError != null) throw sendError!;
     final m = msg('new${++sent}', mine: true);
     messagesNewestFirst = [m, ...messagesNewestFirst];
@@ -245,14 +269,70 @@ void main() {
     });
   });
 
+  group('silenciar y archivar', () {
+    Future<void> pumpList(WidgetTester t, FakeChats repo) async {
+      await t.pumpWidget(ProviderScope(
+        overrides: [chatsRepositoryProvider.overrideWithValue(repo)],
+        child: const MaterialApp(home: ChatsScreen()),
+      ));
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('el menú silencia y archiva; lo silenciado lleva su icono',
+        (t) async {
+      final r = FakeChats()
+        ..convs = [
+          conv('c1', 'bob', unread: 1, mine: false)..['muted'] = true,
+          conv('c2', 'eva', mine: true),
+        ];
+      await pumpList(t, r);
+      expect(find.byKey(const Key('chat-muted-c1')), findsOneWidget);
+      expect(find.byKey(const Key('chat-muted-c2')), findsNothing);
+      await t.tap(find.byKey(const Key('chat-menu-c1')));
+      await t.pumpAndSettle();
+      expect(find.text('Reactivar avisos'), findsOneWidget);
+      await t.tap(find.byKey(const Key('chat-mute-c1')));
+      await t.pumpAndSettle();
+      expect(r.calls, contains('settings:c1:muted=false:archived=null'));
+      await t.tap(find.byKey(const Key('chat-menu-c2')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('chat-archive-c2')));
+      await t.pumpAndSettle();
+      expect(r.calls, contains('settings:c2:muted=null:archived=true'));
+      expect(
+          find.byKey(const Key('chat-c2')), findsNothing); // sale de la bandeja
+    });
+
+    testWidgets('la pantalla de archivadas lista y permite desarchivar',
+        (t) async {
+      final r = FakeChats()
+        ..convs = [conv('c2', 'eva', mine: true)..['archived'] = true];
+      await t.pumpWidget(ProviderScope(
+        overrides: [chatsRepositoryProvider.overrideWithValue(r)],
+        child: const MaterialApp(home: ArchivedChatsScreen()),
+      ));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('chat-c2')), findsOneWidget);
+      await t.tap(find.byKey(const Key('chat-menu-c2')));
+      await t.pumpAndSettle();
+      expect(find.text('Desarchivar'), findsOneWidget);
+      await t.tap(find.byKey(const Key('chat-archive-c2')));
+      await t.pumpAndSettle();
+      expect(r.calls, contains('settings:c2:muted=null:archived=false'));
+      expect(find.byKey(const Key('archived-empty')), findsOneWidget);
+    });
+  });
+
   group('conversación', () {
     late StubUpload upload;
     late FakeRecorder rec;
+    final engines = <FakeEngine>[];
 
     late FakeRealtime rt;
 
     Future<void> pumpChat(WidgetTester t, FakeChats repo) async {
       rt = FakeRealtime();
+      engines.clear();
       upload = StubUpload();
       rec = FakeRecorder();
       await t.pumpWidget(ProviderScope(
@@ -262,7 +342,11 @@ void main() {
           recorderServiceProvider.overrideWithValue(rec),
           recordingPathProvider.overrideWithValue(() async => '/tmp/m.m4a'),
           uploadServiceProvider.overrideWithValue(upload),
-          audioEngineFactoryProvider.overrideWithValue(() => FakeEngine()),
+          audioEngineFactoryProvider.overrideWithValue(() {
+            final e = FakeEngine();
+            engines.add(e);
+            return e;
+          }),
         ],
         child: Consumer(builder: (ctx, ref, _) {
           ref.watch(chatRealtimeBinderProvider);
@@ -341,6 +425,85 @@ void main() {
       await t.tap(find.byKey(const Key('reply-stop')));
       await t.pumpAndSettle();
       expect(rt.recording, ['c1:true', 'c1:false']);
+    });
+
+    testWidgets('al terminar un mensaje suena el siguiente sin oír', (t) async {
+      final r = FakeChats()
+        ..messagesNewestFirst = [
+          msg('m4', mine: true),
+          msg('m3', listened: false),
+          msg('m2', listened: true),
+          msg('m1', listened: false),
+        ];
+      await pumpChat(t, r);
+      await t.tap(find.byKey(const Key('msg-play-m1')));
+      await t.pumpAndSettle();
+      expect(r.calls, contains('url:m1'));
+      expect(r.calls, isNot(contains('url:m2'))); // ya oído: se salta
+      engines.single.done.add(null); // termina m1
+      await t.pumpAndSettle();
+      expect(r.calls, contains('url:m3')); // pasa solo al siguiente sin oír
+      expect(r.calls, isNot(contains('url:m4'))); // lo mío no suena solo
+      engines.last.done.add(null);
+      await t.pumpAndSettle();
+      expect(r.calls.where((c) => c.startsWith('url:')).length, 2); // fin
+    });
+
+    testWidgets('responder a un mensaje: aviso, replyToId y clientId estable',
+        (t) async {
+      final r = FakeChats()..messagesNewestFirst = [msg('m1')];
+      await pumpChat(t, r);
+      await t.tap(find.byKey(const Key('msg-reply-m1')));
+      await t.pump();
+      expect(find.byKey(const Key('chat-replying')), findsOneWidget);
+      await t.tap(find.byKey(const Key('chat-replying-cancel')));
+      await t.pump();
+      expect(find.byKey(const Key('chat-replying')), findsNothing);
+      await t.tap(find.byKey(const Key('msg-reply-m1')));
+      await t.pump();
+      Future<void> record() async {
+        await t.tap(find.byKey(const Key('chat-compose')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const Key('reply-record')));
+        await t.pump();
+        await t.tap(find.byKey(const Key('reply-stop')));
+        await t.pumpAndSettle();
+      }
+
+      await record();
+      // el primer envío falla: el reintento dentro de la misma hoja usa el mismo clientId
+      r.sendError = const ApiException('Sin red');
+      await t.tap(find.byKey(const Key('reply-send')));
+      await t.pumpAndSettle();
+      r.sendError = null;
+      await t.tap(find.byKey(const Key('reply-send')));
+      await t.pumpAndSettle();
+      expect(r.sends.length, 2);
+      expect(r.sends.first['clientId'], isNotNull);
+      expect(r.sends.first['clientId'], r.sends.last['clientId']);
+      expect(r.sends.last['replyToId'], 'm1');
+      expect(find.byKey(const Key('chat-replying')), findsNothing);
+      // otro mensaje nuevo: otro clientId y sin respuesta
+      await record();
+      await t.tap(find.byKey(const Key('reply-send')));
+      await t.pumpAndSettle();
+      expect(r.sends.last['replyToId'], isNull);
+      expect(r.sends.last['clientId'], isNot(r.sends.first['clientId']));
+    });
+
+    testWidgets('la tarjeta de «en respuesta a» y el mensaje borrado',
+        (t) async {
+      final r = FakeChats()
+        ..messagesNewestFirst = [
+          msg('m3', replyTo: {'id': 'x', 'unavailable': true}),
+          msg('m2',
+              mine: true,
+              replyTo: {'id': 'm1', 'mine': false, 'durationMs': 3000}),
+          msg('m1'),
+        ];
+      await pumpChat(t, r);
+      expect(find.text('↩ En respuesta a su mensaje · 0:03'), findsOneWidget);
+      expect(find.text('↩ Mensaje que ya no está disponible'), findsOneWidget);
     });
 
     testWidgets('solo se puede borrar lo propio y tocar play pide la URL',

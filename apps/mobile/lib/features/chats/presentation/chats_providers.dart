@@ -25,6 +25,11 @@ final chatUnreadProvider = StreamProvider.autoDispose<int>((ref) async* {
   yield* Stream.periodic(const Duration(minutes: 1)).asyncMap((_) => fetch());
 });
 
+/// Conversaciones archivadas (F09.12).
+final archivedConversationsProvider =
+    FutureProvider.autoDispose<ConversationPage>((ref) =>
+        ref.watch(chatsRepositoryProvider).conversations(archived: true));
+
 /// Solicitudes de mensaje pendientes de aceptar (primera página).
 final chatRequestsProvider = FutureProvider.autoDispose<ConversationPage>(
     (ref) => ref.watch(chatsRepositoryProvider).requests());

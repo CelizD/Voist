@@ -22,6 +22,8 @@ class ConversationSummary {
     required this.partner,
     required this.unread,
     this.state = 'ACTIVE',
+    this.muted = false,
+    this.archived = false,
     this.lastMine,
     this.lastDurationMs,
     this.lastAt,
@@ -34,6 +36,8 @@ class ConversationSummary {
       partner: ChatPartner.fromJson((j['with'] as Map).cast<String, dynamic>()),
       unread: (j['unread'] as num?)?.toInt() ?? 0,
       state: j['state'] as String? ?? 'ACTIVE',
+      muted: j['muted'] as bool? ?? false,
+      archived: j['archived'] as bool? ?? false,
       lastMine: last?['mine'] as bool?,
       lastDurationMs: (last?['durationMs'] as num?)?.toInt(),
       lastAt: DateTime.tryParse(j['lastMessageAt'] as String? ?? ''),
@@ -46,6 +50,10 @@ class ConversationSummary {
 
   /// `ACTIVE`, `REQUEST_SENT`, `REQUEST_RECEIVED` o `REQUEST_DECLINED`.
   final String state;
+
+  /// Silenciada (sin avisos ni insignia) y archivada (fuera de la bandeja): decisiones solo mías.
+  final bool muted;
+  final bool archived;
   final bool? lastMine;
   final int? lastDurationMs;
   final DateTime? lastAt;
@@ -72,6 +80,27 @@ class ConversationPage {
   final String? nextCursor;
 }
 
+/// Tarjeta del mensaje al que se responde (F09.09); `unavailable` si ya se borró.
+class ReplyRef {
+  const ReplyRef(
+      {required this.id,
+      this.mine = false,
+      this.durationMs = 0,
+      this.unavailable = false});
+
+  factory ReplyRef.fromJson(Map<String, dynamic> j) => ReplyRef(
+        id: j['id'] as String,
+        mine: j['mine'] as bool? ?? false,
+        durationMs: (j['durationMs'] as num?)?.toInt() ?? 0,
+        unavailable: j['unavailable'] as bool? ?? false,
+      );
+
+  final String id;
+  final bool mine;
+  final int durationMs;
+  final bool unavailable;
+}
+
 class ChatMessage {
   const ChatMessage({
     required this.id,
@@ -81,6 +110,7 @@ class ChatMessage {
     required this.createdAt,
     this.status = 'SENT',
     this.listened = false,
+    this.replyTo,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -94,6 +124,9 @@ class ChatMessage {
             DateTime.fromMillisecondsSinceEpoch(0),
         status: j['status'] as String? ?? 'SENT',
         listened: j['listened'] as bool? ?? false,
+        replyTo: j['replyTo'] == null
+            ? null
+            : ReplyRef.fromJson((j['replyTo'] as Map).cast<String, dynamic>()),
       );
 
   final String id;
@@ -104,6 +137,9 @@ class ChatMessage {
 
   /// De los que recibo: si ya los oí.
   final bool listened;
+
+  /// Mensaje al que responde, si lo hace.
+  final ReplyRef? replyTo;
   final int durationMs;
   final List<int> waveform;
   final DateTime createdAt;
@@ -135,7 +171,12 @@ class MessagePage {
 }
 
 abstract class ChatsRepository {
-  Future<ConversationPage> conversations({String? cursor});
+  Future<ConversationPage> conversations(
+      {String? cursor, bool archived = false});
+
+  /// Silenciar y/o archivar una conversación (solo para mí).
+  Future<void> setSettings(String conversationId,
+      {bool? muted, bool? archived});
 
   /// Solicitudes de mensaje recibidas y aún sin responder.
   Future<ConversationPage> requests({String? cursor});
@@ -148,7 +189,10 @@ abstract class ChatsRepository {
   /// Abre (o recupera) la conversación con esta persona.
   Future<ConversationSummary> open(String username);
   Future<MessagePage> messages(String conversationId, {String? cursor});
-  Future<ChatMessage> send(String conversationId, String assetId);
+
+  /// [clientId] hace seguro el reintento (el servidor no duplica); [replyToId] responde a un mensaje concreto.
+  Future<ChatMessage> send(String conversationId, String assetId,
+      {String? clientId, String? replyToId});
   Future<void> markRead(String conversationId);
   Future<void> delete(String messageId);
   Future<String> playUrl(String messageId);

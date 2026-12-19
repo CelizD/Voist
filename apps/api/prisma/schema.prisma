@@ -60,30 +60,31 @@ model User {
   suspensionReason String?
 
   posts              Post[]
-  following          Follow[]            @relation("follower")
-  followers          Follow[]            @relation("following")
+  following          Follow[]                @relation("follower")
+  followers          Follow[]                @relation("following")
   listenSessions     ListenSession[]
   playHistory        PlayHistory[]
   likes              Like[]
   savedPosts         SavedPost[]
   replies            Reply[]
-  notifications      Notification[]      @relation("notifRecipient")
-  notificationsMade  Notification[]      @relation("notifActor")
+  notifications      Notification[]          @relation("notifRecipient")
+  notificationsMade  Notification[]          @relation("notifActor")
   pushDevices        PushDevice[]
   notifPrefs         NotificationPreference?
-  conversationsA     Conversation[]      @relation("convA")
-  conversationsB     Conversation[]      @relation("convB")
+  conversationsA     Conversation[]          @relation("convA")
+  conversationsB     Conversation[]          @relation("convB")
+  conversationStates ConversationUserState[]
   messagesSent       Message[]
   replyLikes         ReplyLike[]
-  reportsMade        Report[]            @relation("reporter")
+  reportsMade        Report[]                @relation("reporter")
   audioAssets        AudioAsset[]
   identities         AuthIdentity[]
-  closeCircle        CloseFriend[]       @relation("circleOwner")
-  inCloseCircleOf    CloseFriend[]       @relation("circleFriend")
-  blocksMade         Block[]             @relation("blocker")
-  blockedBy          Block[]             @relation("blocked")
-  mutesMade          Mute[]              @relation("muter")
-  mutedBy            Mute[]              @relation("muted")
+  closeCircle        CloseFriend[]           @relation("circleOwner")
+  inCloseCircleOf    CloseFriend[]           @relation("circleFriend")
+  blocksMade         Block[]                 @relation("blocker")
+  blockedBy          Block[]                 @relation("blocked")
+  mutesMade          Mute[]                  @relation("muter")
+  mutedBy            Mute[]                  @relation("muted")
   refreshTokens      RefreshToken[]
   verificationTokens VerificationToken[]
 }
@@ -430,19 +431,20 @@ model PushDevice {
 
 // Chat de voz 1 a 1. El par se guarda ordenado (userAId < userBId) para que sea único.
 model Conversation {
-  id            String    @id @default(uuid())
+  id            String                  @id @default(uuid())
   // Solicitud de mensaje: la primera vez que alguien escribe a quien no le sigue, queda PENDING hasta que lo acepte.
-  requestStatus RequestStatus @default(NONE)
+  requestStatus RequestStatus           @default(NONE)
   requesterId   String?
   userAId       String
   userBId       String
-  createdAt     DateTime  @default(now())
+  createdAt     DateTime                @default(now())
   lastMessageAt DateTime?
   lastReadAtA   DateTime?
   lastReadAtB   DateTime?
-  userA         User      @relation("convA", fields: [userAId], references: [id], onDelete: Cascade)
-  userB         User      @relation("convB", fields: [userBId], references: [id], onDelete: Cascade)
+  userA         User                    @relation("convA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB         User                    @relation("convB", fields: [userBId], references: [id], onDelete: Cascade)
   messages      Message[]
+  userStates    ConversationUserState[]
 
   @@unique([userAId, userBId])
   @@index([userAId, lastMessageAt])
@@ -467,12 +469,33 @@ model Message {
   deliveredAt    DateTime? // llegó al dispositivo de quien lo recibe
   playedAt       DateTime? // quien lo recibe lo escuchó
   deletedAt      DateTime?
+  // F09.16: identificador que genera el dispositivo para que reintentar un envío no lo duplique
+  clientId       String?
+  // F09.09: mensaje al que responde (en la misma conversación)
+  replyToId      String?
+  replyTo        Message?     @relation("MessageReplies", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies        Message[]    @relation("MessageReplies")
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
   asset          AudioAsset   @relation(fields: [assetId], references: [id])
 
+  @@unique([senderId, clientId])
   @@index([conversationId, createdAt])
   @@index([senderId, createdAt])
+}
+
+// F09.12: silenciar y archivar son decisiones de cada persona sobre una conversación.
+model ConversationUserState {
+  conversationId String
+  userId         String
+  muted          Boolean      @default(false)
+  archived       Boolean      @default(false)
+  updatedAt      DateTime     @updatedAt
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user           User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([conversationId, userId])
+  @@index([userId])
 }
 
 enum ReportTarget {

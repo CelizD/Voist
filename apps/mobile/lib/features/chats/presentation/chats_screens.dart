@@ -1,3 +1,5 @@
+import 'dart:math';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,6 +8,7 @@ import '../../../core/network/api_client.dart';
 import '../../interactions/presentation/replies_screen.dart'
     show VoiceClip, VoiceComposer;
 import '../../playback/data/history_repository.dart' show timeAgo;
+import '../../posts/domain/post.dart' show formatDuration;
 import '../data/chats_repository_impl.dart';
 import '../domain/chats.dart';
 import 'chats_providers.dart';
@@ -24,7 +27,17 @@ class ChatsScreen extends ConsumerWidget {
     final pending =
         ref.watch(chatRequestsProvider).valueOrNull?.items.length ?? 0;
     return Scaffold(
-      appBar: AppBar(title: const Text('Chats')),
+      appBar: AppBar(title: const Text('Chats'), actions: [
+        IconButton(
+          key: const Key('chats-archived'),
+          tooltip: 'Archivadas',
+          icon: const Icon(Icons.archive_outlined),
+          onPressed: () async {
+            await context.push('/chats/archived');
+            ref.invalidate(conversationsProvider);
+          },
+        ),
+      ]),
       body: s.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(
@@ -88,40 +101,114 @@ class ChatsScreen extends ConsumerWidget {
                           ref.read(conversationsProvider.notifier).loadMore,
                       child: const Text('Cargar más'));
                 }
-                final c = page.items[i];
-                return ListTile(
-                  key: Key('chat-${c.id}'),
-                  leading: CircleAvatar(
-                      child:
-                          Text(c.partner.name.characters.first.toUpperCase())),
-                  title: Text(c.partner.name,
-                      style: c.unread > 0
-                          ? const TextStyle(fontWeight: FontWeight.w700)
-                          : null),
-                  subtitle: Text(c.state == 'REQUEST_SENT'
-                      ? '${c.preview} · pendiente de aceptar'
-                      : c.preview),
-                  trailing: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      if (c.lastAt != null) Text(timeAgo(c.lastAt!)),
-                      if (c.unread > 0)
-                        Badge(
-                            label: Text('${c.unread}',
-                                key: Key('chat-unread-${c.id}'))),
-                    ],
-                  ),
-                  onTap: () async {
-                    await context.push('/chats/${c.id}', extra: c.partner);
-                    ref.invalidate(conversationsProvider);
-                    ref.invalidate(chatUnreadProvider);
-                  },
-                );
+                return _ConversationTile(c: page.items[i]);
               },
             ),
           );
         },
+      ),
+    );
+  }
+}
+
+/// Una fila de la bandeja; el menú ⋮ silencia o archiva (F09.12).
+class _ConversationTile extends ConsumerWidget {
+  const _ConversationTile({required this.c});
+
+  final ConversationSummary c;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    Future<void> change({bool? muted, bool? archived}) async {
+      try {
+        await ref
+            .read(chatsRepositoryProvider)
+            .setSettings(c.id, muted: muted, archived: archived);
+      } catch (e) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(toApiException(e).message)));
+        }
+        return;
+      }
+      ref.invalidate(conversationsProvider);
+      ref.invalidate(archivedConversationsProvider);
+      ref.invalidate(chatUnreadProvider);
+    }
+
+    return ListTile(
+      key: Key('chat-${c.id}'),
+      leading: CircleAvatar(
+          child: Text(c.partner.name.characters.first.toUpperCase())),
+      title: Text(c.partner.name,
+          style: c.unread > 0
+              ? const TextStyle(fontWeight: FontWeight.w700)
+              : null),
+      subtitle: Text(c.state == 'REQUEST_SENT'
+          ? '${c.preview} · pendiente de aceptar'
+          : c.preview),
+      trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+        Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            if (c.lastAt != null) Text(timeAgo(c.lastAt!)),
+            if (c.muted)
+              Icon(Icons.volume_off, key: Key('chat-muted-${c.id}'), size: 16),
+            if (c.unread > 0)
+              Badge(
+                  label: Text('${c.unread}', key: Key('chat-unread-${c.id}'))),
+          ],
+        ),
+        PopupMenuButton<String>(
+          key: Key('chat-menu-${c.id}'),
+          onSelected: (v) => switch (v) {
+            'mute' => change(muted: !c.muted),
+            _ => change(archived: !c.archived),
+          },
+          itemBuilder: (_) => [
+            PopupMenuItem(
+                key: Key('chat-mute-${c.id}'),
+                value: 'mute',
+                child: Text(c.muted ? 'Reactivar avisos' : 'Silenciar')),
+            PopupMenuItem(
+                key: Key('chat-archive-${c.id}'),
+                value: 'archive',
+                child: Text(c.archived ? 'Desarchivar' : 'Archivar')),
+          ],
+        ),
+      ]),
+      onTap: () async {
+        await context.push('/chats/${c.id}', extra: c.partner);
+        ref.invalidate(conversationsProvider);
+        ref.invalidate(archivedConversationsProvider);
+        ref.invalidate(chatUnreadProvider);
+      },
+    );
+  }
+}
+
+/// Conversaciones archivadas: se ven aquí y vuelven a la bandeja al desarchivarlas.
+class ArchivedChatsScreen extends ConsumerWidget {
+  const ArchivedChatsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(archivedConversationsProvider);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Archivadas')),
+      body: s.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (e, _) => Center(
+            child: Text(toApiException(e).message,
+                key: const Key('archived-error'))),
+        data: (page) => page.items.isEmpty
+            ? const Center(
+                child: Text('No tienes conversaciones archivadas',
+                    key: Key('archived-empty')))
+            : ListView(children: [
+                for (final c in page.items) _ConversationTile(c: c),
+              ]),
       ),
     );
   }
@@ -141,6 +228,18 @@ class ChatScreen extends ConsumerStatefulWidget {
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   bool _marked = false;
 
+  /// Mensaje al que estoy respondiendo (F09.09).
+  ChatMessage? _replyTo;
+
+  /// Mensaje que debe sonar solo al terminar el anterior (F09.08).
+  String? _autoPlayId;
+
+  final _rng = Random();
+
+  /// Identificador del envío (F09.16): se reutiliza si el reintento ocurre en la misma hoja.
+  String _newClientId() =>
+      'c${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}-${_rng.nextInt(1 << 31).toRadixString(36)}';
+
   Future<void> _markRead() async {
     try {
       await ref.read(chatsRepositoryProvider).markRead(widget.conversationId);
@@ -148,7 +247,17 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     } catch (_) {}
   }
 
+  /// Al terminar un mensaje recibido suena el siguiente que aún no haya oído.
+  void _next(ChatMessage done, List<ChatMessage> all) {
+    final i = all.indexWhere((m) => m.id == done.id);
+    if (i < 0) return;
+    final next = all.skip(i + 1).where((m) => !m.mine && !m.listened);
+    setState(() => _autoPlayId = next.isEmpty ? null : next.first.id);
+  }
+
   Future<void> _compose() async {
+    final clientId = _newClientId();
+    final replyTo = _replyTo;
     final sent = await showModalBottomSheet<bool>(
       context: context,
       isScrollControlled: true,
@@ -160,13 +269,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
             .read(chatRealtimeProvider)
             .sendRecording(widget.conversationId, on),
         submit: (assetId) async {
-          await ref
-              .read(chatsRepositoryProvider)
-              .send(widget.conversationId, assetId);
+          await ref.read(chatsRepositoryProvider).send(
+              widget.conversationId, assetId,
+              clientId: clientId, replyToId: replyTo?.id);
         },
       ),
     );
     if (sent == true) {
+      if (mounted) setState(() => _replyTo = null);
       await ref
           .read(messagesProvider(widget.conversationId).notifier)
           .refresh();
@@ -261,6 +371,24 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ],
         ),
       ),
+      bottomNavigationBar: _replyTo == null
+          ? null
+          : Material(
+              elevation: 4,
+              child: ListTile(
+                key: const Key('chat-replying'),
+                dense: true,
+                leading: const Icon(Icons.reply),
+                title: Text(
+                    'Respondiendo a ${_replyTo!.mine ? 'tu mensaje' : 'su mensaje'} · ${formatDuration(_replyTo!.duration)}'),
+                trailing: IconButton(
+                  key: const Key('chat-replying-cancel'),
+                  tooltip: 'Cancelar respuesta',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => setState(() => _replyTo = null),
+                ),
+              ),
+            ),
       floatingActionButton: FloatingActionButton.extended(
         key: const Key('chat-compose'),
         icon: const Icon(Icons.mic),
@@ -303,6 +431,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 _Bubble(
                   key: ValueKey(m.id),
                   message: m,
+                  autoStart: _autoPlayId == m.id,
+                  onCompleted: m.mine ? null : () => _next(m, page.items),
+                  onReply: () => setState(() => _replyTo = m),
                   onDelete: () async {
                     try {
                       await ref.read(messagesProvider(id).notifier).delete(m);
@@ -351,10 +482,20 @@ class _StatusMark extends StatelessWidget {
 }
 
 class _Bubble extends ConsumerWidget {
-  const _Bubble({super.key, required this.message, required this.onDelete});
+  const _Bubble({
+    super.key,
+    required this.message,
+    required this.onDelete,
+    required this.onReply,
+    this.autoStart = false,
+    this.onCompleted,
+  });
 
   final ChatMessage message;
   final VoidCallback onDelete;
+  final VoidCallback onReply;
+  final bool autoStart;
+  final VoidCallback? onCompleted;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -372,7 +513,20 @@ class _Bubble extends ConsumerWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (m.replyTo != null)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: Text(
+                      m.replyTo!.unavailable
+                          ? '↩ Mensaje que ya no está disponible'
+                          : '↩ En respuesta a ${m.replyTo!.mine ? 'tu mensaje' : 'su mensaje'} · ${formatDuration(Duration(milliseconds: m.replyTo!.durationMs))}',
+                      key: Key('msg-replyto-${m.id}'),
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
                 VoiceClip(
+                  autoStart: autoStart,
+                  onCompleted: onCompleted,
                   tag: 'msg:${m.id}',
                   playKey: Key('msg-play-${m.id}'),
                   errorKey: Key('msg-error-${m.id}'),
@@ -388,6 +542,13 @@ class _Bubble extends ConsumerWidget {
                         style: Theme.of(context).textTheme.bodySmall),
                     if (m.mine)
                       _StatusMark(m.status, key: Key('msg-status-${m.id}')),
+                    IconButton(
+                      key: Key('msg-reply-${m.id}'),
+                      tooltip: 'Responder a este mensaje',
+                      visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.reply, size: 18),
+                      onPressed: onReply,
+                    ),
                     if (!m.mine)
                       ReportButton(
                           key: Key('msg-report-${m.id}'),

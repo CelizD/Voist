@@ -22,14 +22,26 @@ class ChatsRepositoryImpl implements ChatsRepository {
   }
 
   @override
-  Future<ConversationPage> conversations({String? cursor}) => _guard(() async {
-        final r = await _dio.get<Map<String, dynamic>>('/conversations',
-            queryParameters: {
-              'limit': 30,
-              if (cursor != null) 'cursor': cursor
-            });
+  Future<ConversationPage> conversations(
+          {String? cursor, bool archived = false}) =>
+      _guard(() async {
+        final r = await _dio
+            .get<Map<String, dynamic>>('/conversations', queryParameters: {
+          'limit': 30,
+          if (archived) 'archived': 'true',
+          if (cursor != null) 'cursor': cursor
+        });
         return ConversationPage.fromJson(r.data!);
       });
+
+  @override
+  Future<void> setSettings(String conversationId,
+          {bool? muted, bool? archived}) =>
+      _guard(() =>
+          _dio.patch<Object>('/conversations/$conversationId/settings', data: {
+            if (muted != null) 'muted': muted,
+            if (archived != null) 'archived': archived,
+          }));
 
   @override
   Future<ConversationPage> requests({String? cursor}) => _guard(() async {
@@ -82,11 +94,16 @@ class ChatsRepositoryImpl implements ChatsRepository {
       });
 
   @override
-  Future<ChatMessage> send(String conversationId, String assetId) =>
+  Future<ChatMessage> send(String conversationId, String assetId,
+          {String? clientId, String? replyToId}) =>
       _guard(() async {
         final r = await _dio.post<Map<String, dynamic>>(
             '/conversations/$conversationId/messages',
-            data: {'assetId': assetId});
+            data: {
+              'assetId': assetId,
+              if (clientId != null) 'clientId': clientId,
+              if (replyToId != null) 'replyToId': replyToId,
+            });
         return ChatMessage.fromJson(r.data!);
       });
 

@@ -84,6 +84,9 @@ final routerProvider = Provider<GoRouter>((ref) {
           path: '/notifications',
           builder: (_, __) => const NotificationsScreen()),
       GoRoute(
+          path: '/chats/archived',
+          builder: (_, __) => const ArchivedChatsScreen()),
+      GoRoute(
           path: '/chats/requests',
           builder: (_, __) => const ChatRequestsScreen()),
       GoRoute(
