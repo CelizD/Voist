@@ -917,7 +917,8 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
 
     it('paginación con cursor, contador de no leídas y marcar como leídas (solo las propias)', async () => {
       const p = await mkPost('vera');
-      for (const u of ['sol', 'tito', 'uma']) await api().post(`/v1/posts/${p.id}/like`).set(auth(u)).expect(200);
+      // Un me gusta en cada publicación (si fueran en la misma se agruparían: ver «agrupación»).
+      for (const u of ['sol', 'tito', 'uma']) await api().post(`/v1/posts/${(await mkPost('vera')).id}/like`).set(auth(u)).expect(200);
       expect(await unread('vera')).toBe(4); // FOLLOW_ACCEPTED no, ese fue a vera: 1 + 3 likes
       const first = await inbox('vera', '?limit=2');
       expect(first.items).toHaveLength(2);
@@ -1296,8 +1297,10 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       await api().post(`/v1/replies/${r1.id}/like`).set(auth('hugo')).expect(200);
       const likesNotif = (await api().get('/v1/notifications').set(auth('hugo')).expect(200)).body.items
         .filter((x: any) => x.type === 'REPLY_LIKE' && x.replyId === r1.id);
-      expect(likesNotif).toHaveLength(3); // irma, jaime, gala (no hugo)
-      expect(new Set(likesNotif.map((x: any) => x.actor.username))).toEqual(new Set(['irma', 'jaime', 'gala']));
+      // Los tres me gusta de la misma respuesta salen agrupados (F10.13): irma, jaime y gala (no hugo).
+      expect(likesNotif).toHaveLength(1);
+      expect(likesNotif[0].count).toBe(3);
+      expect(new Set(likesNotif[0].actors.map((x: any) => x.username))).toEqual(new Set(['irma', 'jaime', 'gala']));
     });
 
     it('borrar una respuesta principal se lleva su hilo y ajusta los contadores', async () => {
@@ -2175,6 +2178,120 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect((await list('f9sol')).map((i: any) => i.id)).not.toContain(c);
       expect((await list('f9sol', '?archived=true')).map((i: any) => i.id)).toEqual([c]);
       await api().get('/v1/conversations?archived=quizas').set(auth('f9sol')).expect(400);
+    });
+  });
+  describe('F10: agrupación, alertas de seguridad y enlaces profundos', () => {
+    let n = 0;
+    const mkPost = (authorKey: string) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `f10-${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/f10-${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000],
+        } as any,
+      });
+    const inbox = async (as: string, q = '') => (await api().get(`/v1/notifications${q}`).set(auth(as)).expect(200)).body;
+    const unread = async (as: string) => (await api().get('/v1/notifications/unread-count').set(auth(as)).expect(200)).body.count;
+    let ip = 0;
+    const login = (id: string, deviceId?: string) =>
+      api().post('/v1/auth/login').set('X-Forwarded-For', `10.4.0.${++ip}`).send({ identifier: id, password: 'secreto123', ...(deviceId ? { deviceId } : {}) });
+
+    beforeAll(async () => {
+      for (const u of ['gabi', 'hugi', 'isa']) await seedUser(u);
+      for (const u of ['jose', 'kati']) await register(u); // necesitan contraseña real para iniciar sesión
+      app.getHttpAdapter().getInstance().set('trust proxy', true);
+    });
+
+    it('agrupa los me gusta de la misma publicación y los nuevos seguidores; marcar el grupo lo lee entero', async () => {
+      const p = await mkPost('gabi');
+      for (const u of ['hugi', 'isa', 'jose']) await api().post(`/v1/posts/${p.id}/like`).set(auth(u)).expect(200);
+      const other = await mkPost('gabi');
+      await api().post(`/v1/posts/${other.id}/like`).set(auth('kati')).expect(200);
+      for (const u of ['hugi', 'isa']) await api().post('/v1/users/gabi/follow').set(auth(u)).expect((r) => { if (r.status >= 300) throw new Error(`follow ${r.status}`); });
+      const items = (await inbox('gabi')).items;
+      const likes = items.find((i: any) => i.type === 'LIKE' && i.postId === p.id);
+      expect(likes.count).toBe(3);
+      expect(likes.ids).toHaveLength(3);
+      expect(likes.actors).toHaveLength(3);
+      expect(likes.link).toBe(`/p/${p.id}`);
+      expect(items.find((i: any) => i.type === 'LIKE' && i.postId === other.id).count).toBe(1);
+      const follows = items.find((i: any) => i.type === 'FOLLOW');
+      expect(follows.count).toBe(2);
+      expect(await unread('gabi')).toBe(6); // 3 + 1 + 2 filas (el contador cuenta avisos, no grupos)
+      // Marcar solo el grupo: lo suyo se lee y lo demás no.
+      await api().post('/v1/notifications/read').set(auth('gabi')).send({ ids: likes.ids }).expect(204);
+      expect(await unread('gabi')).toBe(3);
+      const after = (await inbox('gabi')).items;
+      expect(after.find((i: any) => i.id === likes.id).read).toBe(true);
+      expect(after.find((i: any) => i.type === 'FOLLOW').read).toBe(false);
+    });
+
+    it('un grupo con un aviso sin leer no cuenta como leído', async () => {
+      const p = await mkPost('hugi');
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('isa')).expect(200);
+      const first = (await inbox('hugi')).items.find((i: any) => i.postId === p.id);
+      await api().post('/v1/notifications/read').set(auth('hugi')).send({ ids: first.ids }).expect(204);
+      await api().post(`/v1/posts/${p.id}/like`).set(auth('jose')).expect(200);
+      const g = (await inbox('hugi')).items.find((i: any) => i.postId === p.id);
+      expect(g.count).toBe(2);
+      expect(g.read).toBe(false);
+      // Leído solo el más reciente (la cabeza del grupo): el grupo sigue sin leer porque queda uno antiguo.
+      const p2 = await mkPost('hugi');
+      for (const u of ['isa', 'jose']) await api().post(`/v1/posts/${p2.id}/like`).set(auth(u)).expect(200);
+      const g2 = (await inbox('hugi')).items.find((i: any) => i.postId === p2.id);
+      expect(g2.count).toBe(2);
+      await api().post('/v1/notifications/read').set(auth('hugi')).send({ ids: [g2.ids[0]] }).expect(204);
+      expect((await inbox('hugi')).items.find((i: any) => i.postId === p2.id).read).toBe(false);
+      await api().post('/v1/notifications/read').set(auth('hugi')).send({ ids: g2.ids }).expect(204);
+      expect((await inbox('hugi')).items.find((i: any) => i.postId === p2.id).read).toBe(true);
+    });
+
+    it('alerta de seguridad: contraseña restablecida, sin actor y aunque apague todo y esté en silencio', async () => {
+      await api().put('/v1/notifications/preferences').set(auth('isa')).send({ follows: false, likes: false, replies: false, mentions: false, messages: false, push: false, quietStart: 0, quietEnd: 1439 }).expect(200);
+      const crypto = require('crypto');
+      const raw = 'tok-reset-isa-0123456789abcdef0123456789';
+      await db.verificationToken.create({ data: { userId: ids.isa, type: 'PASSWORD_RESET', tokenHash: crypto.createHash('sha256').update(raw).digest('hex'), expiresAt: new Date(Date.now() + 3600_000) } });
+      await api().post('/v1/auth/reset-password').send({ token: raw, newPassword: 'nuevaClave123' }).expect(204);
+      const sec = (await inbox('isa')).items.filter((i: any) => i.type === 'SECURITY');
+      expect(sec).toHaveLength(1);
+      expect(sec[0]).toMatchObject({ code: 'PASSWORD_RESET', actor: null, count: 1, link: '/notifications' });
+      // y la baja de contraseña dejó a isa sin sesiones: la alerta sigue en su bandeja
+      await api().post('/v1/auth/login').set('X-Forwarded-For', `10.4.1.${++ip}`).send({ identifier: 'isa', password: 'nuevaClave123' }).expect(200);
+    });
+
+    it('dispositivo nuevo: avisa en el segundo dispositivo distinto, no en el primero ni al repetir', async () => {
+      const count = async () => (await db.notification.count({ where: { userId: ids.jose, type: 'SECURITY', code: 'NEW_LOGIN' } }));
+      await login('jose', 'phone-1').expect(200); // primera sesión: nada
+      expect(await count()).toBe(0);
+      await login('jose', 'phone-1').expect(200); // mismo dispositivo
+      expect(await count()).toBe(0);
+      await login('jose').expect(200); // sin deviceId no se puede saber
+      expect(await count()).toBe(0);
+      await login('jose', 'tablet-2').expect(200); // dispositivo nuevo
+      expect(await count()).toBe(1);
+      await login('jose', 'tablet-2').expect(200);
+      expect(await count()).toBe(1); // ya no es nuevo
+      const alert = (await inbox('jose')).items.find((i: any) => i.type === 'SECURITY');
+      expect(alert.code).toBe('NEW_LOGIN');
+      expect(alert.actor).toBeNull();
+    });
+
+    it('token de sesión reutilizado: se cierran las sesiones y se avisa', async () => {
+      const r = (await login('kati', 'dev-k').expect(200)).body;
+      const rotated = await api().post('/v1/auth/refresh').send({ refreshToken: r.refreshToken }).expect(200);
+      await api().post('/v1/auth/refresh').send({ refreshToken: r.refreshToken }).expect(401); // reutilizado
+      await api().post('/v1/auth/refresh').send({ refreshToken: rotated.body.refreshToken }).expect(401);
+      const row = await db.notification.findFirst({ where: { userId: ids.kati, code: 'SESSIONS_REVOKED' } });
+      expect(row).not.toBeNull();
+      await login('kati', 'dev-k').expect(200); // dispositivo conocido: no repite NEW_LOGIN
+      expect(await db.notification.count({ where: { userId: ids.kati, code: 'NEW_LOGIN' } })).toBe(0);
+    });
+
+    it('los avisos con enlace: respuesta → su hilo; seguidor → su perfil', async () => {
+      const p = await mkPost('kati');
+      const a = await asset(ids.gabi, { purpose: 'REPLY', durationMs: 3000 });
+      const r = await api().post(`/v1/posts/${p.id}/replies`).set(auth('gabi')).set('X-Forwarded-For', `10.4.2.${++ip}`).send({ assetId: a.id }).expect(201);
+      const items = (await inbox('kati')).items;
+      expect(items.find((i: any) => i.type === 'REPLY').link).toBe(`/replies/${r.body.id}`);
     });
   });
 });

@@ -3,7 +3,8 @@ import { NotificationType } from '@prisma/client';
 /** Lo que una persona puede apagar: cada familia de avisos, el push en general y un horario de silencio (solo push). */
 export type PrefCategory = 'follows' | 'likes' | 'replies' | 'mentions' | 'messages';
 
-export const CATEGORY_OF: Record<NotificationType, PrefCategory> = {
+/** Las alertas de seguridad (SECURITY) no pertenecen a ninguna familia: no se pueden apagar. */
+export const CATEGORY_OF: Record<Exclude<NotificationType, 'SECURITY'>, PrefCategory> = {
   FOLLOW: 'follows', FOLLOW_REQUEST: 'follows', FOLLOW_ACCEPTED: 'follows',
   LIKE: 'likes', REPLY_LIKE: 'likes',
   REPLY: 'replies',

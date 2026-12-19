@@ -59,6 +59,11 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (_, state) =>
             ProfileScreen(username: state.pathParameters['username']),
       ),
+      // Enlaces compartidos (`https://voist.app/p/<id>`) y de avisos: llevan a la publicación y sus respuestas.
+      GoRoute(
+        path: '/p/:id',
+        redirect: (_, state) => '/p/${state.pathParameters['id']}/replies',
+      ),
       GoRoute(
         path: '/p/:id/replies',
         builder: (_, state) => state.extra is Post

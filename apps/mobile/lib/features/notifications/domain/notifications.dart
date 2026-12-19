@@ -7,6 +7,7 @@ enum NotificationKind {
   replyLike,
   mention,
   echo,
+  security,
   unknown;
 
   static NotificationKind parse(String? s) => switch (s) {
@@ -18,6 +19,7 @@ enum NotificationKind {
         'REPLY_LIKE' => replyLike,
         'MENTION' => mention,
         'ECHO' => echo,
+        'SECURITY' => security,
         _ => unknown,
       };
 }
@@ -28,6 +30,9 @@ class AppNotification {
     required this.kind,
     required this.actorUsername,
     required this.actorName,
+    this.count = 1,
+    this.link,
+    this.code,
     required this.createdAt,
     required this.read,
     this.postId,
@@ -36,12 +41,16 @@ class AppNotification {
   });
 
   factory AppNotification.fromJson(Map<String, dynamic> j) {
-    final a = (j['actor'] as Map).cast<String, dynamic>();
+    // Las alertas de seguridad no tienen actor.
+    final a = (j['actor'] as Map?)?.cast<String, dynamic>();
     return AppNotification(
       id: j['id'] as String,
       kind: NotificationKind.parse(j['type'] as String?),
-      actorUsername: a['username'] as String,
-      actorName: a['displayName'] as String?,
+      actorUsername: a?['username'] as String?,
+      actorName: a?['displayName'] as String?,
+      count: (j['count'] as num?)?.toInt() ?? 1,
+      link: j['link'] as String?,
+      code: j['code'] as String?,
       postId: j['postId'] as String?,
       postTitle: j['postTitle'] as String?,
       replyId: j['replyId'] as String?,
@@ -53,29 +62,53 @@ class AppNotification {
 
   final String id;
   final NotificationKind kind;
-  final String actorUsername;
+  final String? actorUsername;
   final String? actorName;
+
+  /// Cuántos avisos parecidos agrupa (me gusta en lo mismo, nuevos seguidores).
+  final int count;
+
+  /// Ruta de la app a la que lleva (ver `DeepLinks`) y, en alertas de seguridad, de cuál se trata.
+  final String? link;
+  final String? code;
   final String? postId;
   final String? postTitle;
   final String? replyId;
   final DateTime createdAt;
   final bool read;
 
-  String get actor =>
-      (actorName?.trim().isNotEmpty ?? false) ? actorName! : actorUsername;
+  String get actor => (actorName?.trim().isNotEmpty ?? false)
+      ? actorName!
+      : (actorUsername ?? 'Alguien');
+
+  /// «Ana» o «Ana y 2 más».
+  String get actors => count > 1 ? '$actor y ${count - 1} más' : actor;
 
   /// Frase del aviso, p. ej. «Bob le dio me gusta a «Mi historia»».
   String get text {
     final t = (postTitle?.isNotEmpty ?? false) ? ' «$postTitle»' : ' tu audio';
+    final many = count > 1;
     return switch (kind) {
-      NotificationKind.follow => '$actor empezó a seguirte',
+      NotificationKind.follow =>
+        many ? '$actors empezaron a seguirte' : '$actor empezó a seguirte',
       NotificationKind.followRequest => '$actor quiere seguirte',
       NotificationKind.followAccepted => '$actor aceptó tu solicitud',
-      NotificationKind.like => 'A $actor le gustó$t',
+      NotificationKind.like =>
+        many ? 'A $actors les gustó$t' : 'A $actor le gustó$t',
       NotificationKind.reply => '$actor respondió a$t',
-      NotificationKind.replyLike => 'A $actor le gustó tu respuesta',
+      NotificationKind.replyLike => many
+          ? 'A $actors les gustó tu respuesta'
+          : 'A $actor le gustó tu respuesta',
       NotificationKind.mention => '$actor te mencionó en$t',
       NotificationKind.echo => '$actor compartió$t con una reflexión',
+      NotificationKind.security => switch (code) {
+          'NEW_LOGIN' =>
+            'Iniciaron sesión en un dispositivo nuevo. Si no fuiste tú, cambia tu contraseña.',
+          'PASSWORD_RESET' => 'Se cambió la contraseña de tu cuenta.',
+          'SESSIONS_REVOKED' =>
+            'Cerramos tus sesiones por actividad sospechosa. Vuelve a iniciar sesión.',
+          _ => 'Alerta de seguridad en tu cuenta',
+        },
       NotificationKind.unknown => '$actor tiene novedades',
     };
   }

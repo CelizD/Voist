@@ -6,6 +6,7 @@ import { AuthProvider, Role, TokenType, User } from '@prisma/client';
 import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { MailService } from '../mail/mail.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
 import { OidcClaims } from './oidc.verifier';
@@ -25,6 +26,7 @@ export class AuthService {
     private readonly prisma: PrismaService,
     private readonly jwt: JwtService,
     private readonly mail: MailService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   async register(dto: RegisterDto) {
@@ -70,6 +72,8 @@ export class AuthService {
         where: { userId: stored.userId, revokedAt: null },
         data: { revokedAt: new Date() },
       });
+      // Un token ya usado reaparece: alguien lo copió. Se cierran las sesiones y se avisa a la persona (F10.08).
+      await this.notifications.notifySecurity(stored.userId, 'SESSIONS_REVOKED', String(Date.now()));
       throw new UnauthorizedException('Token reutilizado: sesiones cerradas');
     }
     if (stored.expiresAt < new Date() || stored.user.deletedAt) {
@@ -187,6 +191,7 @@ export class AuthService {
       data: { passwordHash: await bcrypt.hash(newPassword, 12) },
     });
     await this.logoutAll(rec.userId);
+    await this.notifications.notifySecurity(rec.userId, 'PASSWORD_RESET', String(Date.now()));
   }
 
   /** F02.09: desactivación y eliminación (borrado lógico) de la cuenta. */
@@ -218,6 +223,15 @@ export class AuthService {
   }
 
   private async issueTokens(user: User, deviceId?: string) {
+    // F10.08: un inicio de sesión desde un dispositivo que esta cuenta no había usado avisa a la persona.
+    // El primer dispositivo conocido de la cuenta (p. ej. tras registrarse) y los inicios sin `deviceId` no avisan.
+    if (deviceId) {
+      const [any, seen] = await Promise.all([
+        this.prisma.refreshToken.count({ where: { userId: user.id, deviceId: { not: null } } }),
+        this.prisma.refreshToken.count({ where: { userId: user.id, deviceId } }),
+      ]);
+      if (any > 0 && seen === 0) await this.notifications.notifySecurity(user.id, 'NEW_LOGIN', deviceId);
+    }
     const payload: JwtPayload = { sub: user.id, role: user.role };
     const refreshToken = newToken();
     await this.prisma.refreshToken.create({

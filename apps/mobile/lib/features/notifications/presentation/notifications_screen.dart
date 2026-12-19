@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/navigation/deep_links.dart';
 import '../../playback/data/history_repository.dart' show timeAgo;
 import '../domain/notifications.dart';
 import 'notifications_providers.dart';
@@ -26,16 +27,24 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
         NotificationKind.replyLike => Icons.favorite_border,
         NotificationKind.mention => Icons.alternate_email,
         NotificationKind.echo => Icons.repeat,
+        NotificationKind.security => Icons.shield_outlined,
         NotificationKind.unknown => Icons.notifications,
       };
 
   void _open(AppNotification n) {
-    if (n.opensReply) {
+    if (n.kind == NotificationKind.security) {
+      return; // ya estás en el centro de avisos
+    }
+    // El servidor manda el enlace; se valida igual que uno que llegue de fuera.
+    final link = DeepLinks.resolve(n.link);
+    if (link != null) {
+      context.push(link);
+    } else if (n.opensReply) {
       context.push('/replies/${n.replyId}'); // directo a la respuesta y su hilo
     } else if (n.opensPost) {
       context.push('/p/${n.postId}/replies');
     } else {
-      context.push('/u/${n.actorUsername}');
+      if (n.actorUsername != null) context.push('/u/${n.actorUsername}');
     }
   }
 

@@ -19,7 +19,7 @@ function setup() {
   };
   const mail: any = { sendVerification: jest.fn(), sendPasswordReset: jest.fn() };
   const jwt = new JwtService({ secret: 'test' });
-  return { prisma, mail, svc: new AuthService(prisma, jwt, mail) };
+  return { prisma, mail, svc: new AuthService(prisma, jwt, mail, { notifySecurity: jest.fn().mockResolvedValue(undefined) } as any) };
 }
 
 describe('AuthService', () => {

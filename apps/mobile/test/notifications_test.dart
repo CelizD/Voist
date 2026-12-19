@@ -4,6 +4,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:voist/app/app.dart';
+import 'package:voist/app/router.dart';
+import 'package:voist/core/navigation/deep_links.dart';
 import 'package:voist/features/auth/data/auth_repository_impl.dart';
 import 'package:voist/features/auth/presentation/auth_controller.dart';
 import 'package:voist/features/feed/data/feed_repository.dart';
@@ -95,15 +97,29 @@ class FakePushSource implements PushTokenSource {
   Stream<String> get refreshed => controller.stream;
 }
 
+class FakeOpenSource implements PushOpenSource {
+  FakeOpenSource({this.first});
+  String? first;
+  final controller = StreamController<String>.broadcast();
+
+  @override
+  Future<String?> initial() async => first;
+
+  @override
+  Stream<String> get opened => controller.stream;
+}
+
 Future<ProviderContainer> pump(WidgetTester t, FakeNotifications n,
     {FakeAuthRepository? auth,
     FakePushSource? push,
+    FakeOpenSource? open,
     FakePostsRepository? posts}) async {
   final c = ProviderContainer(overrides: [
     authRepositoryProvider
         .overrideWithValue(auth ?? FakeAuthRepository(restored: ana)),
     notificationsRepositoryProvider.overrideWithValue(n),
     pushTokenSourceProvider.overrideWithValue(push ?? FakePushSource(null)),
+    pushOpenSourceProvider.overrideWithValue(open ?? FakeOpenSource()),
     pushPlatformProvider.overrideWithValue('ANDROID'),
     profileRepositoryProvider
         .overrideWithValue(FakeProfileRepository(profileJson(username: 'bob'))),
@@ -246,6 +262,149 @@ void main() {
       await t.tap(find.byKey(const Key('notif-1')));
       await t.pumpAndSettle();
       expect(find.byKey(const Key('post-error')), findsOneWidget);
+    });
+  });
+
+  group('DeepLinks (F10.11)', () {
+    const id = '0b1f6e0a-3a5c-4e7d-9a41-5d2c8e9f1a22';
+    test('acepta solo rutas conocidas con ids bien formados', () {
+      expect(DeepLinks.resolve('/p/$id'), '/p/$id/replies');
+      expect(DeepLinks.resolve('/p/$id/replies'), '/p/$id/replies');
+      expect(DeepLinks.resolve('https://voist.app/p/$id'), '/p/$id/replies');
+      expect(DeepLinks.resolve('voist://p/$id'), '/p/$id/replies');
+      expect(DeepLinks.resolve('/replies/$id'), '/replies/$id');
+      expect(DeepLinks.resolve('/u/bob_1'), '/u/bob_1');
+      expect(DeepLinks.resolve('/chats/$id'), '/chats/$id');
+      expect(DeepLinks.resolve('/chats'), '/chats');
+      expect(DeepLinks.resolve('/notifications'), '/notifications');
+    });
+
+    test('rechaza dominios ajenos, rutas desconocidas y ids manipulados', () {
+      for (final bad in [
+        null,
+        '',
+        'https://evil.example/p/$id',
+        'https://voist.app.evil.example/p/$id',
+        'javascript:alert(1)',
+        '//evil.example/p/$id',
+        'p/$id',
+        '/p/no-es-un-id',
+        '/p/$id/admin',
+        '/p/$id/replies/extra',
+        '/admin',
+        '/u/con espacios',
+        '/u/../admin',
+        '/' * 400,
+      ]) {
+        expect(DeepLinks.resolve(bad), isNull, reason: '$bad');
+      }
+    });
+  });
+
+  group('avisos agrupados y de seguridad', () {
+    test('frases del grupo y de la alerta; la alerta no tiene actor', () {
+      final g = AppNotification.fromJson(
+          {...notif('1', 'LIKE', name: 'Bob', title: 'Hola'), 'count': 3});
+      expect(g.text, 'A Bob y 2 más les gustó «Hola»');
+      expect(
+          AppNotification.fromJson(
+              {...notif('2', 'FOLLOW', name: 'Bob'), 'count': 2}).text,
+          'Bob y 1 más empezaron a seguirte');
+      final sec = AppNotification.fromJson({
+        'id': '3',
+        'type': 'SECURITY',
+        'code': 'NEW_LOGIN',
+        'actor': null,
+        'createdAt': DateTime.now().toUtc().toIso8601String(),
+        'read': false,
+      });
+      expect(sec.kind, NotificationKind.security);
+      expect(sec.text, contains('dispositivo nuevo'));
+      expect(
+          AppNotification.fromJson({...notif('4', 'LIKE'), 'actor': null})
+              .actor,
+          'Alguien');
+    });
+
+    testWidgets('la bandeja muestra el grupo, y tocar una alerta no navega',
+        (t) async {
+      final n = FakeNotifications()
+        ..items = [
+          {...notif('1', 'LIKE', name: 'Bob', title: 'Hola'), 'count': 3},
+          {
+            'id': '2',
+            'type': 'SECURITY',
+            'code': 'PASSWORD_RESET',
+            'actor': null,
+            'createdAt': DateTime.now().toUtc().toIso8601String(),
+            'read': false,
+            'link': '/notifications',
+          },
+        ];
+      await pump(t, n);
+      await t.tap(find.byKey(const Key('open-notifications')));
+      await t.pumpAndSettle();
+      expect(find.text('A Bob y 2 más les gustó «Hola»'), findsOneWidget);
+      expect(
+          find.text('Se cambió la contraseña de tu cuenta.'), findsOneWidget);
+      await t.tap(find.byKey(const Key('notif-2')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('notif-2')), findsOneWidget); // sigue ahí
+    });
+
+    testWidgets('el enlace del servidor decide a dónde lleva el aviso',
+        (t) async {
+      const id = '0b1f6e0a-3a5c-4e7d-9a41-5d2c8e9f1a22';
+      final posts = FakePostsRepository();
+      final n = FakeNotifications()
+        ..items = [
+          {...notif('1', 'LIKE', name: 'Bob'), 'link': '/p/$id'},
+        ];
+      await pump(t, n, posts: posts);
+      await t.tap(find.byKey(const Key('open-notifications')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('notif-1')));
+      await t.pumpAndSettle();
+      expect(posts.gets, contains(id));
+    });
+  });
+
+  group('abrir desde una notificación push', () {
+    const id = '0b1f6e0a-3a5c-4e7d-9a41-5d2c8e9f1a22';
+    String where(ProviderContainer c) => c
+        .read(routerProvider)
+        .routerDelegate
+        .currentConfiguration
+        .last
+        .matchedLocation;
+
+    testWidgets('un enlace válido abre la pantalla; uno raro se ignora',
+        (t) async {
+      final open = FakeOpenSource();
+      final c = await pump(t, FakeNotifications(), open: open);
+      open.controller.add('https://evil.example/p/$id');
+      open.controller.add('/admin');
+      await t.pumpAndSettle();
+      expect(where(c), '/home');
+      open.controller.add('/u/bob');
+      await t.pumpAndSettle();
+      expect(where(c), '/u/bob');
+    });
+
+    testWidgets('la que abrió la app desde cerrada también se sigue',
+        (t) async {
+      final c = await pump(t, FakeNotifications(),
+          open: FakeOpenSource(first: '/u/bob'));
+      expect(where(c), '/u/bob');
+    });
+
+    testWidgets('sin sesión no se abre nada', (t) async {
+      final open = FakeOpenSource();
+      final c = await pump(t, FakeNotifications(),
+          auth: FakeAuthRepository(), open: open);
+      open.controller.add('/u/bob');
+      await t.pumpAndSettle();
+      expect(where(c), '/login');
     });
   });
 

@@ -31,6 +31,16 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <!-- Enlaces profundos (F10.11): https://voist.app/p/<id>, /u/<usuario>, /chats/<id>. Para que Android los abra sin
+                 preguntar hace falta publicar /.well-known/assetlinks.json en el dominio (autoVerify). -->
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="https" android:host="voist.app" android:pathPrefix="/p/"/>
+                <data android:scheme="https" android:host="voist.app" android:pathPrefix="/u/"/>
+                <data android:scheme="https" android:host="voist.app" android:pathPrefix="/chats/"/>
+            </intent-filter>
         </activity>
         <service
             android:name="com.ryanheise.audioservice.AudioService"

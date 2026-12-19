@@ -33,6 +33,8 @@ class VoistApp extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     ref.watch(pushRegistrationProvider); // token push según la sesión
+    ref.watch(
+        pushOpenBinderProvider); // abre lo que toca la persona en una notificación
     return MaterialApp.router(
       title: 'voist.',
       debugShowCheckedModeBanner: false, // la cinta DEV/TEST ocupa su lugar

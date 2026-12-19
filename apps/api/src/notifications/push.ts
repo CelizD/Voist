@@ -1,4 +1,5 @@
 import { Logger } from '@nestjs/common';
+import { createHash } from 'crypto';
 import { importPKCS8, SignJWT } from 'jose';
 
 export interface PushMessage {
@@ -6,9 +7,16 @@ export interface PushMessage {
   body: string;
   /** Datos que la app usa para abrir la pantalla correcta (solo cadenas). */
   data: Record<string, string>;
+  /** Un aviso nuevo con la misma clave sustituye al anterior aún sin ver (no se apilan duplicados en el móvil). */
+  collapseKey?: string;
 }
 
-export type PushResult = 'sent' | 'invalid-token' | 'failed';
+/** `failed` = fallo pasajero (se puede reintentar); `rejected` = el proveedor lo rechazó y reintentar no sirve. */
+export type PushResult = 'sent' | 'invalid-token' | 'failed' | 'rejected';
+
+const MAX_ATTEMPTS = 3;
+const RETRY_BASE_MS = 500;
+const collapse = (k: string) => createHash('sha1').update(k).digest('hex');
 
 /** Envío a un dispositivo. Sin configuración no se envía nada (queda en el registro). */
 export interface PushSender {
@@ -42,6 +50,7 @@ export class FcmPushSender implements PushSender {
     private readonly tokenUrl = process.env.FCM_TOKEN_URL ?? 'https://oauth2.googleapis.com/token',
     private readonly sendBase = process.env.FCM_SEND_BASE ?? 'https://fcm.googleapis.com',
     private readonly http: typeof fetch = fetch,
+    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   ) {}
 
   private async accessToken(): Promise<string> {
@@ -67,7 +76,18 @@ export class FcmPushSender implements PushSender {
     return j.access_token;
   }
 
+  /** F10.12: reintenta los fallos pasajeros (red, 429, 5xx) hasta 3 veces con espera creciente; un token inválido no se reintenta. */
   async send(token: string, platform: 'ANDROID' | 'IOS', msg: PushMessage): Promise<PushResult> {
+    let r: PushResult = 'failed';
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
+      if (attempt > 0) await this.sleep(RETRY_BASE_MS * 2 ** (attempt - 1));
+      r = await this.sendOnce(token, platform, msg);
+      if (r !== 'failed') return r;
+    }
+    return r;
+  }
+
+  private async sendOnce(token: string, platform: 'ANDROID' | 'IOS', msg: PushMessage): Promise<PushResult> {
     try {
       const access = await this.accessToken();
       const res = await this.http(`${this.sendBase}/v1/projects/${this.sa.project_id}/messages:send`, {
@@ -78,7 +98,10 @@ export class FcmPushSender implements PushSender {
             token,
             notification: { title: msg.title, body: msg.body },
             data: msg.data,
-            ...(platform === 'ANDROID' ? { android: { priority: 'HIGH' } } : { apns: { headers: { 'apns-priority': '10' } } }),
+            // Misma clave de colapso: el aviso nuevo reemplaza al anterior en el móvil en vez de apilarse (FCM la limita a 64 bytes).
+            ...(platform === 'ANDROID'
+              ? { android: { priority: 'HIGH', ...(msg.collapseKey ? { collapse_key: collapse(msg.collapseKey) } : {}) } }
+              : { apns: { headers: { 'apns-priority': '10', ...(msg.collapseKey ? { 'apns-collapse-id': collapse(msg.collapseKey) } : {}) } } }),
           },
         }),
       });
@@ -87,7 +110,8 @@ export class FcmPushSender implements PushSender {
       // El token ya no sirve (app desinstalada o token viejo): se borra del registro.
       if (res.status === 404 || (res.status === 400 && /INVALID_ARGUMENT|UNREGISTERED/.test(text))) return 'invalid-token';
       this.log.warn(`FCM ${res.status}`);
-      return 'failed';
+      // Un error del cliente (400/401/403…) no mejora reintentando; solo 429 y 5xx son pasajeros.
+      return res.status === 429 || res.status >= 500 ? 'failed' : 'rejected';
     } catch (e) {
       this.log.warn(`FCM error: ${(e as Error).message}`);
       return 'failed';

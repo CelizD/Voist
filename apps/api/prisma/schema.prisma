@@ -389,13 +389,15 @@ enum NotificationType {
   REPLY_LIKE
   MENTION
   ECHO
+  SECURITY // alerta de seguridad de la propia cuenta (sin actor)
 }
 
 // Aviso dentro de la app. `dedupeKey` evita repetirlo (p. ej. quitar y volver a dar me gusta).
 model Notification {
   id        String           @id @default(uuid())
   userId    String // destinatario
-  actorId   String // quien hizo la acción
+  actorId   String? // quien hizo la acción; vacío en las alertas de seguridad
+  code      String? // qué alerta de seguridad es (NEW_LOGIN, PASSWORD_RESET, SESSIONS_REVOKED)
   type      NotificationType
   postId    String?
   replyId   String?
@@ -403,7 +405,7 @@ model Notification {
   createdAt DateTime         @default(now())
   readAt    DateTime?
   user      User             @relation("notifRecipient", fields: [userId], references: [id], onDelete: Cascade)
-  actor     User             @relation("notifActor", fields: [actorId], references: [id], onDelete: Cascade)
+  actor     User?            @relation("notifActor", fields: [actorId], references: [id], onDelete: Cascade)
   post      Post?            @relation(fields: [postId], references: [id], onDelete: Cascade)
 
   @@unique([userId, dedupeKey])

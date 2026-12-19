@@ -46,7 +46,8 @@ describe('FcmPushSender', () => {
   afterAll(() => new Promise((ok) => server.close(ok)));
   beforeEach(() => { sends.length = 0; sendStatus = 200; sendText = '{}'; });
 
-  const sender = () => new FcmPushSender(sa, `${base}/token`, base);
+  const naps: number[] = [];
+  const sender = () => new FcmPushSender(sa, `${base}/token`, base, fetch, async (ms) => { naps.push(ms); });
 
   it('autentica con un JWT firmado, cachea el token y envía el mensaje', async () => {
     const s = sender();
@@ -68,8 +69,53 @@ describe('FcmPushSender', () => {
     expect(await s.send('t', 'ANDROID', msg)).toBe('failed');
   });
 
+  describe('reintentos (F10.12) y colapso de duplicados', () => {
+    beforeEach(() => { naps.length = 0; sends.length = 0; sendStatus = 200; sendText = '{}'; });
+
+    it('un 5xx pasajero se reintenta con espera creciente hasta que entra', async () => {
+      const s = sender();
+      let n = 0;
+      const orig = sends.push.bind(sends);
+      sends.push = ((x: any) => { n++; if (n >= 3) sendStatus = 200; return orig(x); }) as any;
+      sendStatus = 503;
+      expect(await s.send('t', 'ANDROID', msg)).toBe('sent');
+      expect(sends.length).toBe(3);
+      expect(naps).toEqual([500, 1000]);
+      sends.push = orig;
+    });
+
+    it('si sigue fallando se rinde tras 3 intentos sin lanzar', async () => {
+      const s = sender();
+      sendStatus = 429;
+      expect(await s.send('t', 'ANDROID', msg)).toBe('failed');
+      expect(sends.length).toBe(3);
+    });
+
+    it('un rechazo definitivo (403) o un token inválido no se reintentan', async () => {
+      const s = sender();
+      sendStatus = 403; sendText = '{}';
+      expect(await s.send('t', 'ANDROID', msg)).toBe('rejected');
+      expect(sends.length).toBe(1);
+      sends.length = 0;
+      sendStatus = 404; sendText = '{"error":{"status":"NOT_FOUND"}}';
+      expect(await s.send('t', 'ANDROID', msg)).toBe('invalid-token');
+      expect(sends.length).toBe(1);
+    });
+
+    it('la clave de colapso viaja acotada a 64 bytes (Android e iOS)', async () => {
+      const s = sender();
+      const long = { ...msg, collapseKey: `LIKE:${'a'.repeat(36)}:${'b'.repeat(36)}` };
+      await s.send('t1', 'ANDROID', long);
+      await s.send('t2', 'IOS', long);
+      expect(sends[0].body.message.android.collapse_key).toMatch(/^[0-9a-f]{40}$/);
+      expect(sends[1].body.message.apns.headers['apns-collapse-id']).toBe(sends[0].body.message.android.collapse_key);
+      await s.send('t3', 'ANDROID', msg); // sin clave no se manda
+      expect(sends[2].body.message.android.collapse_key).toBeUndefined();
+    });
+  });
+
   it('un fallo de red no lanza', async () => {
-    const s = new FcmPushSender(sa, 'http://127.0.0.1:1/token', 'http://127.0.0.1:1');
+    const s = new FcmPushSender(sa, 'http://127.0.0.1:1/token', 'http://127.0.0.1:1', fetch, async () => {});
     expect(await s.send('t', 'ANDROID', msg)).toBe('failed');
   });
 });
@@ -116,7 +162,7 @@ describe('NotificationsService + push', () => {
     await svc.notify({ userId: 'u1', actorId: 'u2', type: 'LIKE', postId: 'p1' });
     await flush();
     expect(push.send).toHaveBeenCalledTimes(2);
-    expect(push.send.mock.calls[0][2]).toMatchObject({ body: 'A Bob Rivera le gustó tu audio', data: { type: 'LIKE', postId: 'p1', username: 'bob' } });
+    expect(push.send.mock.calls[0][2]).toMatchObject({ body: 'A Bob Rivera le gustó tu audio', data: { type: 'LIKE', postId: 'p1', username: 'bob', link: '/p/p1' }, collapseKey: 'LIKE:u2:p1' });
   });
 
   it('borra los tokens que el proveedor da por inválidos', async () => {

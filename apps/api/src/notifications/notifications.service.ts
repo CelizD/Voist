@@ -3,16 +3,26 @@ import { NotificationType, Prisma, PushPlatform } from '@prisma/client';
 import { postVisibleWhere } from '../posts/visibility';
 import { PrismaService } from '../prisma/prisma.service';
 import { PUSH_SENDER, PushMessage, PushSender } from './push';
+import { groupNotifications, MAX_GROUP_ACTORS } from './group';
+import { linkFor } from './links';
 import { CATEGORY_OF, DEFAULT_PREFS, PrefCategory, Prefs, inQuietHours } from './prefs';
 
 const ACTOR_SELECT = { id: true, username: true, displayName: true } satisfies Prisma.UserSelect;
 const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 20, 1), 50);
 const MAX_DEVICES = 10;
 
+export type SecurityCode = 'NEW_LOGIN' | 'PASSWORD_RESET' | 'SESSIONS_REVOKED';
+
+const SECURITY_TEXT: Record<SecurityCode, string> = {
+  NEW_LOGIN: 'Iniciaron sesión en un dispositivo nuevo. Si no fuiste tú, cambia tu contraseña.',
+  PASSWORD_RESET: 'Se cambió la contraseña de tu cuenta. Si no fuiste tú, escríbenos de inmediato.',
+  SESSIONS_REVOKED: 'Cerramos todas tus sesiones por actividad sospechosa. Vuelve a iniciar sesión.',
+};
+
 export interface NotifyInput {
   userId: string; // destinatario
   actorId: string;
-  type: NotificationType;
+  type: Exclude<NotificationType, 'SECURITY'>;
   postId?: string;
   replyId?: string;
 }
@@ -57,9 +67,39 @@ export class NotificationsService {
     return !p.push || inQuietHours(p);
   }
 
+  /**
+   * Alerta de seguridad (F10.08): avisa de algo que afecta a la cuenta. A diferencia de lo demás no se puede apagar por
+   * familia ni se calla en el horario de silencio (solo el interruptor general de push la deja en la bandeja sin sonar).
+   * `unique` evita repetir la misma alerta (p. ej. el mismo dispositivo nuevo). Nunca lanza.
+   */
+  async notifySecurity(userId: string, code: SecurityCode, unique: string): Promise<void> {
+    try {
+      const created = await this.prisma.notification.createMany({
+        data: [{ userId, actorId: null, type: 'SECURITY', code, dedupeKey: `SECURITY:${code}:${unique}` }],
+        skipDuplicates: true,
+      });
+      if (created.count !== 1 || !this.push.enabled) return;
+      const prefs = await this.getPrefs(userId);
+      if (!prefs.push) return;
+      const devices = await this.prisma.pushDevice.findMany({ where: { userId } });
+      const msg: PushMessage = { title: 'voist. · Seguridad', body: SECURITY_TEXT[code], data: { type: 'SECURITY', code, link: linkFor({ type: 'SECURITY' }) }, collapseKey: `SECURITY:${code}` };
+      await this.deliver(devices, msg);
+    } catch (e) {
+      this.log.warn(`No se pudo crear la alerta de seguridad: ${(e as Error).message}`);
+    }
+  }
+
+  /** Envía a cada dispositivo y borra los tokens que el proveedor da por inválidos. */
+  private async deliver(devices: { id: string; token: string; platform: 'ANDROID' | 'IOS' }[], msg: PushMessage) {
+    for (const d of devices) {
+      const r = await this.push.send(d.token, d.platform, msg);
+      if (r === 'invalid-token') await this.prisma.pushDevice.deleteMany({ where: { id: d.id } });
+    }
+  }
+
   async notify(n: NotifyInput): Promise<void> {
     try {
-      if (n.userId === n.actorId) return;
+      if (n.userId === n.actorId || !n.actorId) return;
       // Si apagó esta familia de avisos, no se crea ni en la bandeja.
       const prefs = await this.getPrefs(n.userId);
       if (!prefs[CATEGORY_OF[n.type] as PrefCategory]) return;
@@ -97,13 +137,10 @@ export class NotificationsService {
       const msg: PushMessage = {
         title: 'voist.',
         body: `${actor?.displayName || actor?.username || 'Alguien'} te envió un mensaje de voz`,
-        data: { type: 'MESSAGE', conversationId, ...(actor ? { username: actor.username } : {}) },
+        data: { type: 'MESSAGE', conversationId, link: linkFor({ type: 'MESSAGE', conversationId }), ...(actor ? { username: actor.username } : {}) },
+        collapseKey: `MESSAGE:${conversationId}`,
       };
-      const devices = await this.prisma.pushDevice.findMany({ where: { userId: recipientId } });
-      for (const d of devices) {
-        const r = await this.push.send(d.token, d.platform, msg);
-        if (r === 'invalid-token') await this.prisma.pushDevice.deleteMany({ where: { id: d.id } });
-      }
+      await this.deliver(await this.prisma.pushDevice.findMany({ where: { userId: recipientId } }), msg);
     } catch (e) {
       this.log.warn(`Push de mensaje fallido: ${(e as Error).message}`);
     }
@@ -112,7 +149,7 @@ export class NotificationsService {
   private async message(n: NotifyInput): Promise<PushMessage> {
     const actor = await this.prisma.user.findUnique({ where: { id: n.actorId }, select: { username: true, displayName: true } });
     const who = actor?.displayName || actor?.username || 'Alguien';
-    const text: Record<NotificationType, string> = {
+    const text: Record<Exclude<NotificationType, 'SECURITY'>, string> = {
       FOLLOW: `${who} empezó a seguirte`,
       FOLLOW_REQUEST: `${who} quiere seguirte`,
       FOLLOW_ACCEPTED: `${who} aceptó tu solicitud`,
@@ -125,7 +162,11 @@ export class NotificationsService {
     return {
       title: 'voist.',
       body: text[n.type],
-      data: { type: n.type, ...(n.postId ? { postId: n.postId } : {}), ...(actor ? { username: actor.username } : {}) },
+      data: {
+        type: n.type, link: linkFor({ type: n.type, postId: n.postId, replyId: n.replyId, username: actor?.username }),
+        ...(n.postId ? { postId: n.postId } : {}), ...(actor ? { username: actor.username } : {}),
+      },
+      collapseKey: dedupeKey(n),
     };
   }
 
@@ -136,10 +177,7 @@ export class NotificationsService {
         this.prisma.pushDevice.findMany({ where: { userId: n.userId } }),
         this.message(n),
       ]);
-      for (const d of devices) {
-        const r = await this.push.send(d.token, d.platform, msg);
-        if (r === 'invalid-token') await this.prisma.pushDevice.deleteMany({ where: { id: d.id } });
-      }
+      await this.deliver(devices, msg);
     } catch (e) {
       this.log.warn(`Push fallido: ${(e as Error).message}`);
     }
@@ -149,11 +187,16 @@ export class NotificationsService {
   private visible(userId: string): Prisma.NotificationWhereInput {
     return {
       userId,
-      actor: {
-        deletedAt: null,
-        NOT: { OR: [{ blocksMade: { some: { blockedId: userId } } }, { blockedBy: { some: { blockerId: userId } } }] },
-      },
-      OR: [{ postId: null }, { post: postVisibleWhere(userId) }],
+      AND: [
+        // Las alertas de seguridad no tienen actor; el resto, solo de quien sigue activo y sin bloqueo.
+        {
+          OR: [
+            { actorId: null },
+            { actor: { is: { deletedAt: null, NOT: { OR: [{ blocksMade: { some: { blockedId: userId } } }, { blockedBy: { some: { blockerId: userId } } }] } } } },
+          ],
+        },
+        { OR: [{ postId: null }, { post: postVisibleWhere(userId) }] },
+      ],
     };
   }
 
@@ -167,10 +210,15 @@ export class NotificationsService {
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
     const items = rows.slice(0, take);
+    // F10.13: avisos parecidos (me gusta en lo mismo, nuevos seguidores) salen como uno solo con `count` y `ids`.
     return {
-      items: items.map((r) => ({
-        id: r.id, type: r.type, actor: r.actor, postId: r.postId, postTitle: r.post?.title ?? null,
-        replyId: r.replyId, createdAt: r.createdAt, read: r.readAt !== null,
+      items: groupNotifications(items).map(({ head: r, rows: all }) => ({
+        id: r.id, type: r.type, code: r.code, actor: r.actor, postId: r.postId, postTitle: r.post?.title ?? null,
+        replyId: r.replyId, createdAt: r.createdAt, read: all.every((x) => x.readAt !== null),
+        link: linkFor({ type: r.type, postId: r.postId, replyId: r.replyId, username: r.actor?.username }),
+        count: all.length,
+        actors: all.filter((x) => x.actor).slice(0, MAX_GROUP_ACTORS).map((x) => x.actor),
+        ids: all.map((x) => x.id),
       })),
       nextCursor: rows.length > take ? items[items.length - 1].id : null,
     };
