@@ -16,7 +16,7 @@ jobs:
       JWT_SECRET: ci-secret
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - name: Secretos versionados (F11.06)
         run: bash ../../scripts/check-secrets.sh
@@ -40,7 +40,7 @@ jobs:
     defaults: { run: { working-directory: workers/audio } }
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
@@ -72,7 +72,7 @@ jobs:
       S3_SECRET_KEY: voist-secret
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - name: MinIO (binario oficial; si no se puede descargar, se compila desde el código fuente)
