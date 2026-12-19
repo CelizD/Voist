@@ -9,7 +9,7 @@ function setup() {
       findUnique: jest.fn(), updateMany: jest.fn(),
     },
   };
-  const storage: any = { presignPut: jest.fn().mockResolvedValue('https://s3/put'), size: jest.fn() };
+  const storage: any = { presignPut: jest.fn().mockResolvedValue('https://s3/put'), size: jest.fn(), head: jest.fn().mockResolvedValue(Buffer.from('\0\0\0\x18ftypM4A \0\0\0\0')), remove: jest.fn() };
   const queue: any = { enqueue: jest.fn(), listen: jest.fn() };
   return { prisma, storage, queue, svc: new AudioService(prisma, storage, queue) };
 }
@@ -43,6 +43,17 @@ describe('AudioService', () => {
     await expect(svc.complete('u1', 'a1')).rejects.toBeInstanceOf(BadRequestException);
     storage.size.mockResolvedValue(999);
     await expect(svc.complete('u1', 'a1')).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('complete: un archivo que no empieza como audio se rechaza, se borra y nunca se encola (F11.05)', async () => {
+    const { prisma, storage, queue, svc } = setup();
+    prisma.audioAsset.findUnique.mockResolvedValue(asset());
+    storage.size.mockResolvedValue(1000);
+    storage.head.mockResolvedValue(Buffer.from('MZ\x90\x00\x03\x00\x00\x00ejecutable.exe')); // un .exe con Content-Type de audio
+    await expect(svc.complete('u1', 'a1')).rejects.toThrow(/no es un audio válido/);
+    expect(queue.enqueue).not.toHaveBeenCalled();
+    expect(storage.remove).toHaveBeenCalledWith(expect.stringContaining('raw/'));
+    expect(prisma.audioAsset.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'FAILED' }) }));
   });
 
   it('complete es idempotente y no reencola', async () => {

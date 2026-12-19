@@ -79,6 +79,7 @@ export class AuthService {
         data: { revokedAt: new Date() },
       });
       // Un token ya usado reaparece: alguien lo copió. Se cierran las sesiones y se avisa a la persona (F10.08).
+      await this.audit(stored.userId, 'REFRESH_TOKEN_REUSE', { deviceId: stored.deviceId });
       await this.notifications.notifySecurity(stored.userId, 'SESSIONS_REVOKED', String(Date.now()));
       throw new UnauthorizedException('Token reutilizado: sesiones cerradas');
     }
@@ -97,10 +98,11 @@ export class AuthService {
   }
 
   async logoutAll(userId: string) {
-    await this.prisma.refreshToken.updateMany({
+    const closed = await this.prisma.refreshToken.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+    if (closed.count) await this.audit(userId, 'SESSIONS_CLOSED_ALL', { count: String(closed.count) });
   }
 
   listSessions(userId: string) {
@@ -197,6 +199,16 @@ export class AuthService {
     await this.mail.sendPasswordReset(user.email, token);
   }
 
+  /**
+   * F11.07: operaciones sensibles de la propia cuenta quedan en `AuditLog` (sin contraseñas ni tokens).
+   * Un fallo al registrar no debe impedir la operación de la persona.
+   */
+  private async audit(userId: string, action: string, meta?: Record<string, string | null>) {
+    try {
+      await this.prisma.auditLog.create({ data: { actorId: userId, action, targetType: 'USER', targetId: userId, meta } });
+    } catch { /* se ignora */ }
+  }
+
   async resetPassword(token: string, newPassword: string) {
     const rec = await this.consumeToken(token, TokenType.PASSWORD_RESET);
     await this.prisma.user.update({
@@ -204,6 +216,7 @@ export class AuthService {
       data: { passwordHash: await bcrypt.hash(newPassword, 12) },
     });
     await this.logoutAll(rec.userId);
+    await this.audit(rec.userId, 'PASSWORD_RESET');
     await this.notifications.notifySecurity(rec.userId, 'PASSWORD_RESET', String(Date.now()));
   }
 
@@ -211,6 +224,7 @@ export class AuthService {
   async deleteAccount(userId: string) {
     await this.prisma.user.update({ where: { id: userId }, data: { deletedAt: new Date() } });
     await this.logoutAll(userId);
+    await this.audit(userId, 'ACCOUNT_DELETED');
   }
 
   private async sendVerification(user: User) {

@@ -18,7 +18,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
+      - name: Secretos versionados (F11.06)
+        run: bash ../../scripts/check-secrets.sh
       - run: npm ci
+      - name: Dependencias — sin vulnerabilidades críticas (F11.09)
+        run: npm audit --omit=dev --audit-level=critical
       - run: npx prisma generate
       - run: npx prisma validate
       - name: Aplicar migraciones en PostgreSQL
@@ -40,6 +44,8 @@ jobs:
         with: { node-version: 22 }
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: npm ci
+      - name: Dependencias — sin vulnerabilidades críticas (F11.09)
+        run: npm audit --omit=dev --audit-level=critical
       - run: npm run build
       - run: npm test
   pipeline:

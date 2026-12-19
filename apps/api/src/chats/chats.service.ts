@@ -5,6 +5,7 @@ import { Prisma, ProcessingStatus, RequestStatus } from '@prisma/client';
 import { StorageService } from '../audio/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { isMinor } from '../auth/age';
+import { NEW_ACCOUNT_DAYS } from '../posts/posts.util';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from './realtime.service';
 
@@ -12,6 +13,8 @@ const USER_SELECT = { id: true, username: true, displayName: true } satisfies Pr
 const MESSAGE_URL_TTL_S = 300;
 export const MAX_MESSAGES_PER_DAY = 300;
 export const MAX_NEW_CONVERSATIONS_PER_DAY = 20;
+/** Cuentas recién creadas (F11.04): estafas con voz de un conocido empiezan escribiendo a muchos desconocidos. */
+export const MAX_NEW_CONVERSATIONS_PER_DAY_NEW_ACCOUNT = 5;
 /** Mensajes que se pueden mandar mientras la solicitud sigue sin aceptar. */
 export const MAX_REQUEST_MESSAGES = 3;
 const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 30, 1), 50);
@@ -98,8 +101,11 @@ export class ChatsService {
       const today = await this.prisma.conversation.count({
         where: { createdAt: { gte: startOfDay }, OR: [{ userAId: userId }, { userBId: userId }] },
       });
-      if (today >= MAX_NEW_CONVERSATIONS_PER_DAY) {
-        throw new HttpException(`Límite de ${MAX_NEW_CONVERSATIONS_PER_DAY} conversaciones nuevas por día`, HttpStatus.TOO_MANY_REQUESTS);
+      const since = (await this.prisma.user.findUnique({ where: { id: userId }, select: { createdAt: true } }))?.createdAt;
+      const isNew = !!since && Date.now() - since.getTime() < NEW_ACCOUNT_DAYS * 86_400_000;
+      const cap = isNew ? MAX_NEW_CONVERSATIONS_PER_DAY_NEW_ACCOUNT : MAX_NEW_CONVERSATIONS_PER_DAY;
+      if (today >= cap) {
+        throw new HttpException(`Límite de ${cap} conversaciones nuevas por día${isNew ? ' en cuentas nuevas' : ''}`, HttpStatus.TOO_MANY_REQUESTS);
       }
       conv = await this.prisma.conversation.upsert({ where: { userAId_userBId: pair }, create: pair, update: {} });
     }

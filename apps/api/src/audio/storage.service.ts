@@ -35,6 +35,12 @@ export class StorageService {
     return Buffer.from(await r.Body!.transformToByteArray());
   }
 
+  /** Los primeros `n` bytes del objeto (lectura por rango: no baja el archivo entero). */
+  async head(key: string, n: number): Promise<Buffer> {
+    const r = await this.s3.send(new GetObjectCommand({ Bucket: this.bucket, Key: key, Range: `bytes=0-${n - 1}` }));
+    return Buffer.from(await r.Body!.transformToByteArray());
+  }
+
   /** Borra un objeto; un fallo no debe romper la operación del usuario (queda huérfano). */
   async remove(key: string): Promise<void> {
     try {

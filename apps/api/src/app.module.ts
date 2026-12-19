@@ -18,6 +18,7 @@ import { PostsModule } from './posts/posts.module';
 import { PrismaModule } from './prisma/prisma.module';
 import { AllExceptionsFilter } from './observability/all-exceptions.filter';
 import { ERROR_REPORTER, SentryErrorReporter } from './observability/error-reporter';
+import { RequireHttpsMiddleware, SecurityHeadersMiddleware } from './security/security.middleware';
 import { RequestIdMiddleware } from './observability/request-id.middleware';
 
 @Module({
@@ -47,6 +48,6 @@ import { RequestIdMiddleware } from './observability/request-id.middleware';
 })
 export class AppModule implements NestModule {
   configure(consumer: MiddlewareConsumer) {
-    consumer.apply(RequestIdMiddleware).forRoutes('*');
+    consumer.apply(RequireHttpsMiddleware, SecurityHeadersMiddleware, RequestIdMiddleware).forRoutes('*');
   }
 }

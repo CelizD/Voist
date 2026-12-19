@@ -3,6 +3,7 @@ import { ProcessingStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AudioJobResult, MAX_SECONDS, MAX_UPLOAD_BYTES, MIN_TRIM_MS } from './audio.constants';
 import { AudioQueue } from './audio.queue';
+import { SNIFF_BYTES, sniffAudio } from './sniff';
 import { CreateUploadDto } from './dto/audio.dto';
 import { StorageService } from './storage.service';
 
@@ -56,6 +57,12 @@ export class AudioService implements OnModuleInit {
     if (size === null) throw new BadRequestException('El archivo aún no está subido');
     if (size > MAX_UPLOAD_BYTES || (asset.sizeBytes && size !== asset.sizeBytes)) {
       throw new BadRequestException('El tamaño del archivo no coincide');
+    }
+    // F11.05: el tipo declarado no basta; el archivo tiene que empezar como un contenedor de audio conocido.
+    if (!sniffAudio(await this.storage.head(asset.rawKey, SNIFF_BYTES))) {
+      await this.prisma.audioAsset.update({ where: { id }, data: { status: ProcessingStatus.FAILED, error: 'El archivo no es un audio válido' } });
+      await this.storage.remove(asset.rawKey); // no se conserva nada de lo rechazado
+      throw new BadRequestException('El archivo no es un audio válido');
     }
     const updated = await this.prisma.audioAsset.update({
       where: { id },

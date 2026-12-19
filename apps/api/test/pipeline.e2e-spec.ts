@@ -56,7 +56,13 @@ describe('pipeline de audio (API + Redis + S3 + worker + PostgreSQL)', () => {
       .send({ purpose, contentType, sizeBytes: bytes.length }).expect(201);
     const put = await fetch(created.body.uploadUrl, { method: 'PUT', headers: created.body.headers, body: bytes });
     expect(put.status).toBe(200);
-    await api().post(`/v1/audio/uploads/${created.body.id}/complete`).set(auth).expect(200);
+    const done = await api().post(`/v1/audio/uploads/${created.body.id}/complete`).set(auth);
+    if (done.status === 400) {
+      // La API lee los primeros bytes (F11.05) y lo rechaza antes de encolar nada.
+      const st = await api().get(`/v1/audio/${created.body.id}`).set(auth).expect(200);
+      return { id: created.body.id as string, ...st.body };
+    }
+    expect(done.status).toBe(200);
     for (let i = 0; i < 60; i++) {
       const st = await api().get(`/v1/audio/${created.body.id}`).set(auth).expect(200);
       if (st.body.status === 'READY' || st.body.status === 'FAILED') return { id: created.body.id as string, ...st.body };
@@ -185,12 +191,21 @@ describe('pipeline de audio (API + Redis + S3 + worker + PostgreSQL)', () => {
       .send({ purpose: 'POST', contentType: 'audio/wav', sizeBytes: 100, trimStartMs: 5000, trimEndMs: 5100 }).expect(400);
   });
 
-  it('rechaza un archivo que no es audio (FAILED, sin reintentos) y borra el original', async () => {
+  it('rechaza un archivo con cabecera de audio pero contenido corrupto (el worker lo marca FAILED sin reintentos) y borra el original', async () => {
     const f = join(dir, 'falso.wav');
-    writeFileSync(f, 'esto no es audio '.repeat(50));
+    writeFileSync(f, Buffer.concat([Buffer.from('RIFF\x00\x10\x00\x00WAVE'), Buffer.from('esto no es audio '.repeat(50))]));
     const res = await upload(f, 'audio/wav', 'POST');
     expect(res.status).toBe('FAILED');
     expect(res.error).toMatch(/no v[aá]lido|audio/i);
+    const asset = await db.audioAsset.findUniqueOrThrow({ where: { id: res.id } });
+    expect(await exists(asset.rawKey)).toBeNull();
+  });
+
+  it('rechaza en la API un archivo que no es audio (F11.05) y borra el original', async () => {
+    const f = join(dir, 'texto.wav');
+    writeFileSync(f, 'esto no es audio '.repeat(50));
+    const res = await upload(f, 'audio/wav', 'POST');
+    expect(res.status).toBe('FAILED');
     const asset = await db.audioAsset.findUniqueOrThrow({ where: { id: res.id } });
     expect(await exists(asset.rawKey)).toBeNull();
   });

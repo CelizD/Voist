@@ -82,6 +82,8 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
         presignGet: async (key: string) => `https://s3.test/${key}?sig=1`,
         presignPut: async (key: string) => `https://s3.test/put/${key}?sig=1`,
         size: async (key: string) => objects.get(key)?.length ?? null,
+        // Lo «subido» por la app: si la prueba no puso bytes, se asume un m4a válido.
+        head: async (key: string, n: number) => objects.get(key)?.subarray(0, n) ?? Buffer.from('\0\0\0\x18ftypM4A \0\0\0\0'),
         remove: async (key: string) => { objects.delete(key); },
       }).compile();
     app = mod.createNestApplication();
@@ -2853,6 +2855,145 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       const mod = (await get('f12boss', '/audit?source=moderation&limit=5').expect(200)).body;
       expect(mod.items[0]).toHaveProperty('actorId');
       await get('f12boss', '/audit?source=otra').expect(400);
+    });
+  });
+
+  describe('F11 técnico: control de acceso, formatos, cabeceras y auditoría', () => {
+    let ip = 0;
+    const fwd = (r: request.Test) => r.set('X-Forwarded-For', `10.14.0.${++ip}`);
+    const UUID = '00000000-0000-4000-8000-000000000000';
+
+    beforeAll(() => { app.getHttpAdapter().getInstance().set('trust proxy', true); });
+
+    /** Rutas (método + ruta) que registró Nest, sin las de documentación. */
+    const routes = () => {
+      const stack = (app.getHttpAdapter().getInstance() as any)._router.stack as any[];
+      const out: { method: string; path: string }[] = [];
+      for (const l of stack) {
+        if (!l.route) continue;
+        for (const m of Object.keys(l.route.methods)) out.push({ method: m, path: l.route.path as string });
+      }
+      return out;
+    };
+
+    // Rutas que de verdad son públicas. Todo lo demás debe responder 401 sin sesión: una ruta nueva sin guarda
+    // hace fallar esta prueba, y quien la añada tiene que justificarla aquí.
+    const PUBLIC = new Set([
+      'POST /v1/auth/register', 'POST /v1/auth/login', 'POST /v1/auth/refresh', 'POST /v1/auth/logout',
+      'POST /v1/auth/google', 'POST /v1/auth/apple', 'POST /v1/auth/verify-email', 'POST /v1/auth/forgot-password', 'POST /v1/auth/reset-password',
+      'POST /v1/appeals/history', 'POST /v1/appeals/by-credentials', // la persona suspendida no puede iniciar sesión
+      'GET /v1/policies/community', 'GET /v1/config',
+      'GET /v1/health', 'GET /v1/health/ready', 'GET /health', 'GET /health/ready', 'GET /admin', 'GET /normas',
+      'GET /verify-email', 'GET /reset-password', // páginas web de los correos: el token va en la URL
+      // HLS: el reproductor no manda cabeceras; las autoriza el token firmado `t` (se comprueba abajo).
+      'GET /v1/playback/:sid/seg/:file', 'GET /v1/playback/:sid/index.m3u8',
+    ]);
+    // Públicas con sesión opcional: lo que se ve depende de quién mire (visibilidad), no de tener sesión.
+    const OPTIONAL = /^GET \/v1\/(users\/:username|users\/:username\/(posts|followers|following)|posts\/:id|posts\/:id\/(replies|echoes)|posts\/categories|posts\/hashtag\/:tag|users\/search|replies\/:id|replies\/:id\/thread|hashtags\/:tag\/posts|categories|feed\/discover|search\/.*|users\/:username\/voice-bio)$/;
+
+    it('toda ruta que no es pública exige sesión (401 sin token)', async () => {
+      const all = routes();
+      expect(all.length).toBeGreaterThan(100);
+      const open: string[] = [];
+      const unexpected: string[] = [];
+      for (const { method, path } of all) {
+        const key = `${method.toUpperCase()} ${path}`;
+        if (PUBLIC.has(key) || path.includes('docs')) continue;
+        const url = path.replace(/:[A-Za-z]+/g, UUID);
+        const res = await fwd((api() as any)[method](url)).send(method === 'get' ? undefined : {});
+        if (res.status === 401) continue;
+        if (OPTIONAL.test(key)) { open.push(key); continue; }
+        unexpected.push(`${key} → ${res.status}`);
+      }
+      expect(unexpected).toEqual([]);
+      // Las de sesión opcional no filtran nada privado: un anónimo no ve cuentas ni publicaciones privadas (ver pruebas de visibilidad).
+      expect(open.length).toBeGreaterThan(0);
+    });
+
+    it('HLS: sin el token firmado no hay lista ni fragmentos', async () => {
+      await fwd(api().get(`/v1/playback/${UUID}/index.m3u8`)).expect(401);
+      await fwd(api().get(`/v1/playback/${UUID}/seg/0.ts`)).expect(401);
+      await fwd(api().get(`/v1/playback/${UUID}/seg/0.ts?t=basura`)).expect(401);
+    });
+
+    it('el personal y los administradores no se confunden con personas usuarias (403 con sesión sin rol)', async () => {
+      const staffRoutes = routes().filter((r) => r.path.startsWith('/v1/admin/') && !r.path.startsWith('/v1/admin/mfa'));
+      expect(staffRoutes.length).toBeGreaterThan(20);
+      for (const { method, path } of staffRoutes) {
+        const res = await fwd((api() as any)[method](path.replace(/:[A-Za-z]+/g, UUID)).set(auth('ana'))).send(method === 'get' ? undefined : {});
+        expect([`${method} ${path}`, res.status]).toEqual([`${method} ${path}`, 403]);
+      }
+    });
+
+    it('formato real (F11.05): un ejecutable con Content-Type de audio se rechaza, se borra y queda como fallido', async () => {
+      const mk = async (bytes: Buffer) => {
+        const up = (await api().post('/v1/audio/uploads').set(auth('ana')).send({ purpose: 'POST', contentType: 'audio/mp4', sizeBytes: bytes.length }).expect(201)).body;
+        objects.set(`raw/${ids.ana}/${up.id}`, bytes);
+        return up.id as string;
+      };
+      const bad = await mk(Buffer.concat([Buffer.from('MZ\x90\0\x03\0\0\0'), Buffer.alloc(40)]));
+      const res = await api().post(`/v1/audio/uploads/${bad}/complete`).set(auth('ana')).expect(400);
+      expect(res.body.message).toBe('El archivo no es un audio válido');
+      expect(objects.has(`raw/${ids.ana}/${bad}`)).toBe(false);
+      const row = await db.audioAsset.findUniqueOrThrow({ where: { id: bad } });
+      expect([row.status, row.error]).toEqual(['FAILED', 'El archivo no es un audio válido']);
+      const good = await mk(Buffer.concat([Buffer.from('\0\0\0\x18ftypM4A \0\0\0\0'), Buffer.alloc(40)]));
+      const ok = await api().post(`/v1/audio/uploads/${good}/complete`).set(auth('ana'));
+      expect(ok.status).toBeLessThan(300);
+    });
+
+    it('cabeceras de seguridad en toda respuesta, también en errores', async () => {
+      for (const res of [await api().get('/v1/health'), await api().get('/v1/posts/' + UUID), await api().get('/v1/policies/community')]) {
+        expect(res.headers['x-content-type-options']).toBe('nosniff');
+        expect(res.headers['x-frame-options']).toBe('DENY');
+        expect(res.headers['strict-transport-security']).toContain('max-age=');
+        expect(res.headers['referrer-policy']).toBe('no-referrer');
+        expect(res.headers['x-powered-by']).toBeUndefined();
+      }
+      // El panel conserva su propia CSP.
+      expect((await api().get('/admin')).headers['content-security-policy']).toContain("frame-ancestors 'none'");
+    });
+
+    it('FORCE_HTTPS: HTTP plano se rechaza con 426, HTTPS pasa y la salud queda exenta', async () => {
+      process.env.FORCE_HTTPS = '1';
+      try {
+        const plain = await fwd(api().get('/v1/policies/community')).expect(426);
+        expect(plain.body.code).toBe('HTTPS_REQUIRED');
+        await fwd(api().get('/v1/policies/community')).set('X-Forwarded-Proto', 'https').expect(200);
+        await fwd(api().get('/v1/health')).expect(200);
+      } finally { delete process.env.FORCE_HTTPS; }
+    });
+
+    it('auditoría de operaciones sensibles (F11.07): cierre de sesiones, reutilización de token y borrado de cuenta', async () => {
+      const reg = await fwd(api().post('/v1/auth/register')).send({ email: 'f11tec1@test.com', username: 'f11tec1', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }).expect(201);
+      ids.f11tec1 = reg.body.user.id;
+      const login = () => fwd(api().post('/v1/auth/login')).send({ identifier: 'f11tec1', password: 'secreto123', deviceId: 'tec-1' });
+      const r = (await login().expect(200)).body;
+      const rotated = await fwd(api().post('/v1/auth/refresh')).send({ refreshToken: r.refreshToken }).expect(200);
+      await fwd(api().post('/v1/auth/refresh')).send({ refreshToken: r.refreshToken }).expect(401); // reutilizado
+      const acts = async () => (await db.auditLog.findMany({ where: { actorId: ids.f11tec1 }, orderBy: { createdAt: 'asc' } })).map((a) => a.action);
+      expect(await acts()).toEqual(expect.arrayContaining(['REFRESH_TOKEN_REUSE']));
+      const again = (await login().expect(200)).body;
+      await api().post('/v1/auth/logout-all').set({ Authorization: `Bearer ${again.accessToken}` }).expect((x) => { if (x.status >= 300) throw new Error(`logout-all ${x.status}`); });
+      expect(await acts()).toContain('SESSIONS_CLOSED_ALL');
+      const third = (await login().expect(200)).body;
+      await api().delete('/v1/auth/account').set({ Authorization: `Bearer ${third.accessToken}` }).expect((x) => { if (x.status >= 300) throw new Error(`delete ${x.status}`); });
+      expect(await acts()).toContain('ACCOUNT_DELETED');
+      const entry = await db.auditLog.findFirstOrThrow({ where: { actorId: ids.f11tec1, action: 'ACCOUNT_DELETED' } });
+      expect(JSON.stringify(entry)).not.toMatch(/secreto123|refreshToken|hash/i); // nada secreto en el registro
+      void rotated;
+    });
+
+    it('cuentas nuevas: 5 conversaciones nuevas al día; una con antigüedad, hasta 20', async () => {
+      for (let i = 0; i < 6; i++) await seedUser(`f11dest${i}`);
+      const reg = await fwd(api().post('/v1/auth/register')).send({ email: 'f11nuevo@test.com', username: 'f11nuevo', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }).expect(201);
+      ids.f11nuevo = reg.body.user.id; tokens.f11nuevo = reg.body.accessToken;
+      const open = (as: string, to: string) => fwd(api().post('/v1/conversations')).set(auth(as)).send({ username: to });
+      for (let i = 0; i < 5; i++) await open('f11nuevo', `f11dest${i}`).expect(200);
+      const blocked = await open('f11nuevo', 'f11dest5').expect(429);
+      expect(blocked.body.message).toMatch(/cuentas nuevas/);
+      await db.user.update({ where: { id: ids.f11nuevo }, data: { createdAt: new Date(Date.now() - 10 * 86_400_000) } });
+      await open('f11nuevo', 'f11dest5').expect(200);
     });
   });
 });
