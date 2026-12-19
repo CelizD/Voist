@@ -1,0 +1,438 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../../core/network/api_client.dart';
+import '../../../shared/waveform_view.dart';
+import '../../auth/presentation/auth_controller.dart';
+import '../../playback/data/audio_engine.dart';
+import '../../playback/presentation/player_controller.dart'
+    show activePostProvider;
+import '../../posts/data/upload_service.dart';
+import '../../posts/domain/post.dart';
+import '../../recorder/data/recorder_service.dart';
+import '../data/interactions_repository_impl.dart';
+import '../domain/interactions.dart';
+
+/// Máximo de una respuesta de voz (el servidor lo vuelve a validar).
+const maxReply = Duration(seconds: 120);
+
+final repliesProvider = AsyncNotifierProvider.autoDispose
+    .family<RepliesController, ReplyPage, String>(
+  RepliesController.new,
+);
+
+class RepliesController
+    extends AutoDisposeFamilyAsyncNotifier<ReplyPage, String> {
+  @override
+  Future<ReplyPage> build(String arg) =>
+      ref.watch(interactionsRepositoryProvider).replies(arg);
+
+  Future<void> loadMore() async {
+    final cur = state.valueOrNull;
+    if (cur == null || cur.nextCursor == null) return;
+    final next = await ref
+        .read(interactionsRepositoryProvider)
+        .replies(arg, cursor: cur.nextCursor);
+    final seen = cur.items.map((r) => r.id).toSet();
+    state = AsyncData(ReplyPage(
+        [...cur.items, ...next.items.where((r) => !seen.contains(r.id))],
+        next.nextCursor));
+  }
+
+  Future<void> delete(Reply r) async {
+    await ref.read(interactionsRepositoryProvider).deleteReply(r.id);
+    final cur = state.valueOrNull;
+    if (cur != null) {
+      state = AsyncData(ReplyPage(
+          cur.items.where((x) => x.id != r.id).toList(), cur.nextCursor));
+    }
+  }
+}
+
+class RepliesScreen extends ConsumerWidget {
+  const RepliesScreen({super.key, required this.post});
+
+  final Post post;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final replies = ref.watch(repliesProvider(post.id));
+    return Scaffold(
+      appBar: AppBar(
+          title: Text(
+              'Respuestas a ${post.title?.isNotEmpty == true ? post.title! : '@${post.authorUsername}'}')),
+      floatingActionButton: FloatingActionButton.extended(
+        key: const Key('reply-fab'),
+        icon: const Icon(Icons.mic),
+        label: const Text('Responder'),
+        onPressed: () async {
+          final sent = await showModalBottomSheet<bool>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => ReplyComposer(postId: post.id),
+          );
+          if (sent == true) ref.invalidate(repliesProvider(post.id));
+        },
+      ),
+      body: replies.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (e, _) => Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text('$e', key: const Key('replies-error')),
+            TextButton(
+                onPressed: () => ref.invalidate(repliesProvider(post.id)),
+                child: const Text('Reintentar')),
+          ]),
+        ),
+        data: (page) {
+          if (page.items.isEmpty) {
+            return const Center(
+                child: Text('Sé la primera voz en responder',
+                    key: Key('no-replies')));
+          }
+          final me = ref.watch(authControllerProvider).valueOrNull;
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 88),
+            children: [
+              for (final r in page.items)
+                ReplyTile(
+                  key: ValueKey(r.id),
+                  reply: r,
+                  // La autora de la respuesta o el autor del hilo pueden borrarla.
+                  canDelete: me != null &&
+                      (me.id == r.authorId ||
+                          me.username == post.authorUsername),
+                  onDelete: () async {
+                    try {
+                      await ref
+                          .read(repliesProvider(post.id).notifier)
+                          .delete(r);
+                    } catch (e) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(content: Text(toApiException(e).message)));
+                      }
+                    }
+                  },
+                ),
+              if (page.nextCursor != null)
+                TextButton(
+                  key: const Key('replies-more'),
+                  onPressed: () =>
+                      ref.read(repliesProvider(post.id).notifier).loadMore(),
+                  child: const Text('Cargar más'),
+                ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// Una respuesta: reproduce con una URL firmada pedida al tocar (nunca se precarga).
+class ReplyTile extends ConsumerStatefulWidget {
+  const ReplyTile(
+      {super.key,
+      required this.reply,
+      required this.canDelete,
+      required this.onDelete});
+
+  final Reply reply;
+  final bool canDelete;
+  final VoidCallback onDelete;
+
+  @override
+  ConsumerState<ReplyTile> createState() => _ReplyTileState();
+}
+
+class _ReplyTileState extends ConsumerState<ReplyTile> {
+  AudioEngine? _engine;
+  StreamSubscription<Duration>? _pos;
+  StreamSubscription<void>? _done;
+  bool _playing = false;
+  bool _loading = false;
+  Duration _position = Duration.zero;
+  String? _error;
+
+  String get _tag => 'reply:${widget.reply.id}';
+
+  Future<void> _toggle() async {
+    if (_loading) return;
+    if (_playing) {
+      await _engine?.pause();
+      setState(() => _playing = false);
+      return;
+    }
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    try {
+      if (_engine == null) {
+        final url = await ref
+            .read(interactionsRepositoryProvider)
+            .replyUrl(widget.reply.id);
+        final e = ref.read(audioEngineFactoryProvider)();
+        _engine = e;
+        _pos = e.position.listen((p) {
+          if (mounted) setState(() => _position = p);
+        });
+        _done = e.completed.listen((_) {
+          if (mounted) {
+            setState(() {
+              _playing = false;
+              _position = Duration.zero;
+            });
+          }
+          // Al terminar, la URL puede haber caducado: la próxima vez se pide otra.
+          _disposeEngine();
+        });
+        await e.load(url);
+      }
+      ref.read(activePostProvider.notifier).state = _tag; // pausa lo demás
+      await _engine!.play();
+      if (mounted) setState(() => _playing = true);
+    } catch (e) {
+      _disposeEngine();
+      if (mounted) setState(() => _error = toApiException(e).message);
+    } finally {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  void _disposeEngine() {
+    _pos?.cancel();
+    _done?.cancel();
+    final e = _engine;
+    _engine = null;
+    if (e != null) unawaited(e.dispose());
+  }
+
+  @override
+  void dispose() {
+    _disposeEngine();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    ref.listen<String?>(activePostProvider, (_, id) {
+      if (id != _tag && _playing) {
+        _engine?.pause();
+        setState(() => _playing = false);
+      }
+    });
+    final r = widget.reply;
+    final total = r.durationMs;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Expanded(
+                  child: Text('${r.authorName} · @${r.authorUsername}',
+                      style: Theme.of(context).textTheme.labelLarge)),
+              if (widget.canDelete)
+                IconButton(
+                  key: Key('reply-delete-${r.id}'),
+                  tooltip: 'Borrar respuesta',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: widget.onDelete,
+                ),
+            ]),
+            Row(children: [
+              _loading
+                  ? const SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: Padding(
+                          padding: EdgeInsets.all(12),
+                          child: CircularProgressIndicator(strokeWidth: 2)))
+                  : IconButton(
+                      key: Key('reply-play-${r.id}'),
+                      iconSize: 36,
+                      icon: Icon(_playing
+                          ? Icons.pause_circle_filled
+                          : Icons.play_circle_filled),
+                      onPressed: _toggle,
+                    ),
+              Expanded(
+                child: WaveformView(
+                  values: r.waveform,
+                  height: 32,
+                  progress: total == 0
+                      ? 0
+                      : (_position.inMilliseconds / total).clamp(0.0, 1.0),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(formatDuration(r.duration)),
+            ]),
+            if (_error != null)
+              Text(_error!,
+                  key: Key('reply-error-${r.id}'),
+                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+enum _Stage { idle, recording, recorded, sending }
+
+/// Grabadora mínima para responder: graba (máx. 2 min), sube como REPLY y crea la respuesta.
+/// Si enviar falla, el audio ya subido se conserva y el reintento no lo vuelve a subir.
+class ReplyComposer extends ConsumerStatefulWidget {
+  const ReplyComposer({super.key, required this.postId});
+
+  final String postId;
+
+  @override
+  ConsumerState<ReplyComposer> createState() => _ReplyComposerState();
+}
+
+class _ReplyComposerState extends ConsumerState<ReplyComposer> {
+  _Stage _stage = _Stage.idle;
+  Duration _elapsed = Duration.zero;
+  Timer? _timer;
+  String? _path;
+  String? _assetId;
+  String? _error;
+
+  RecorderService get _rec => ref.read(recorderServiceProvider);
+
+  Future<void> _start() async {
+    try {
+      if (!await _rec.ensurePermission()) {
+        setState(
+            () => _error = 'Necesitamos permiso del micrófono para grabar.');
+        return;
+      }
+      final path = await ref.read(recordingPathProvider)();
+      await _rec.start(path);
+      setState(() {
+        _stage = _Stage.recording;
+        _elapsed = Duration.zero;
+        _path = path;
+        _assetId = null;
+        _error = null;
+      });
+      _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
+        final next = _elapsed + const Duration(milliseconds: 100);
+        if (next >= maxReply) {
+          _stop();
+        } else {
+          setState(() => _elapsed = next);
+        }
+      });
+    } catch (e) {
+      setState(() => _error = 'No se pudo iniciar la grabación: $e');
+    }
+  }
+
+  Future<void> _stop() async {
+    _timer?.cancel();
+    final p = await _rec.stop();
+    if (!mounted) return;
+    setState(() {
+      _path = p ?? _path;
+      _stage = _Stage.recorded;
+    });
+  }
+
+  Future<void> _send() async {
+    setState(() {
+      _stage = _Stage.sending;
+      _error = null;
+    });
+    try {
+      _assetId ??= (await ref
+              .read(uploadServiceProvider)
+              .upload(File(_path!), purpose: 'REPLY'))
+          .assetId;
+      await ref
+          .read(interactionsRepositoryProvider)
+          .createReply(widget.postId, _assetId!);
+      if (mounted) Navigator.of(context).pop(true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _stage = _Stage.recorded;
+          _error = toApiException(e).message;
+        });
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    if (_stage == _Stage.recording) unawaited(_rec.cancel());
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+          24, 24, 24, 24 + MediaQuery.of(context).viewInsets.bottom),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(formatDuration(_elapsed),
+              key: const Key('reply-timer'),
+              style: theme.textTheme.displaySmall),
+          const SizedBox(height: 8),
+          Text(
+              switch (_stage) {
+                _Stage.idle => 'Toca para grabar tu respuesta (máx. 2 min)',
+                _Stage.recording => 'Grabando…',
+                _Stage.recorded => 'Lista para enviar',
+                _Stage.sending => 'Enviando…',
+              },
+              key: const Key('reply-status')),
+          if (_error != null) ...[
+            const SizedBox(height: 8),
+            Text(_error!,
+                key: const Key('reply-composer-error'),
+                style: TextStyle(color: theme.colorScheme.error)),
+          ],
+          const SizedBox(height: 16),
+          switch (_stage) {
+            _Stage.idle => FilledButton.icon(
+                key: const Key('reply-record'),
+                onPressed: _start,
+                icon: const Icon(Icons.mic),
+                label: const Text('Grabar')),
+            _Stage.recording => FilledButton.icon(
+                key: const Key('reply-stop'),
+                onPressed: _stop,
+                icon: const Icon(Icons.stop),
+                label: const Text('Terminar')),
+            _Stage.recorded =>
+              Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                OutlinedButton(
+                    key: const Key('reply-redo'),
+                    onPressed: _start,
+                    child: const Text('Repetir')),
+                const SizedBox(width: 12),
+                FilledButton(
+                    key: const Key('reply-send'),
+                    onPressed: _send,
+                    child: const Text('Enviar')),
+              ]),
+            _Stage.sending => const CircularProgressIndicator(),
+          },
+        ],
+      ),
+    );
+  }
+}

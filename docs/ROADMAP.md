@@ -82,5 +82,14 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [ ] Limitaciones: el ranking es una heurística simple sobre 300 candidatos recientes (sin personalización por intereses ni tabla de tendencias); no hay feed en tiempo real ni indicador de «nuevos»; el feed no precarga audio (a propósito, por OneListen)
 - [ ] Nota: no pude releer las páginas de F07 del Plan Maestro (el PDF ya no está en el entorno); el diseño sigue lo ya documentado (silencio en el feed, sin precarga, visibilidad única). Conviene revisarlo contra el plan.
 
+## F08 Me gusta y respuestas de voz
+- [x] `POST/DELETE /v1/posts/:id/like`: idempotente y seguro con dobles toques simultáneos (20 likes en paralelo cuentan 1); el contador solo cambia cuando el like se crea o se quita de verdad; solo sobre lo que se puede ver (privado, bloqueos y borrados → 404)
+- [x] `GET /v1/users/me/likes` (paginado, solo lo aún visible) y `viewer.liked` en el detalle y en los feeds
+- [x] Respuestas de voz: `POST/GET /v1/posts/:id/replies` (audio propio, propósito REPLY, ≤120 s, ya procesado, uso único; máx. 100/día); lista en orden cronológico con cursor, sin borradas y sin personas bloqueadas en ningún sentido; `DELETE /v1/replies/:id` (la autora o el autor del hilo; borrado lógico, el contador baja una vez); `POST /v1/replies/:id/play` → URL firmada de 5 min, solo si se ve la publicación
+- [x] Las respuestas y los likes cuentan en el ranking de «Para ti»
+- [x] Cliente: corazón optimista con reversión y sin duplicados, pantalla de respuestas (oír con URL pedida al tocar, borrar si procede) y grabadora de respuesta en hoja inferior (≤2 min) cuyo reintento no vuelve a subir el audio
+- [x] Pruebas: 10 e2e nuevas en PostgreSQL real (mutaciones comprobadas en contador de likes y permiso de borrado) y 12 de Flutter (86 en total)
+- [ ] Pendiente: hilos (respuestas a respuestas), likes en respuestas, notificaciones, límites anti-abuso más finos, reportar/moderar (F-moderación). Las respuestas son siempre de escucha ilimitada y se oyen con URL firmada (sin OneListen). No pude releer las páginas de F08 del plan: conviene revisarlo contra él.
+
 ## Siguiente
-F08 (interacción: likes, respuestas de voz) según el plan.
+F09 según el plan (notificaciones / chats).

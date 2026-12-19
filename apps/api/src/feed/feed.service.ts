@@ -1,5 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { FollowStatus, Prisma } from '@prisma/client';
+import { InteractionsService } from '../interactions/interactions.service';
 import { PostsService } from '../posts/posts.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { afterCursor, decodeCursor, discoverScore, encodeCursor } from './feed.util';
@@ -11,7 +12,11 @@ const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 20, 1), 50);
 
 @Injectable()
 export class FeedService {
-  constructor(private readonly prisma: PrismaService, private readonly posts: PostsService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly posts: PostsService,
+    private readonly interactions: InteractionsService,
+  ) {}
 
   /** Lo más reciente de quien sigo (aceptado). Se excluyen mis propias publicaciones y las cuentas silenciadas. */
   async following(viewerId: string, cursor?: string, limit?: number) {
@@ -79,7 +84,8 @@ export class FeedService {
   private async annotate(viewerId: string | undefined, rows: Parameters<PostsService['view']>[0][]) {
     if (!viewerId || rows.length === 0) return rows.map((p) => this.posts.view(p));
     const ids = rows.map((r) => r.id);
-    const [sessions, history] = await Promise.all([
+    const [liked, sessions, history] = await Promise.all([
+      this.interactions.likedSet(viewerId, ids),
       this.prisma.listenSession.findMany({ where: { userId: viewerId, postId: { in: ids } }, select: { postId: true, status: true } }),
       this.prisma.playHistory.findMany({ where: { userId: viewerId, postId: { in: ids } }, select: { postId: true, completed: true } }),
     ]);
@@ -88,6 +94,7 @@ export class FeedService {
     return rows.map((p) => ({
       ...this.posts.view(p),
       viewer: {
+        liked: liked.has(p.id),
         listened: done.has(p.id),
         locked: p.listenMode === 'ONE_LISTEN' && ['CONSUMED', 'EXPIRED'].includes(st.get(p.id) ?? ''),
       },

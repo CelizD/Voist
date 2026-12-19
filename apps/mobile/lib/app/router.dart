@@ -6,6 +6,8 @@ import '../features/auth/presentation/auth_controller.dart';
 import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/register_screen.dart';
 import '../features/feed/presentation/feed_screens.dart';
+import '../features/interactions/presentation/replies_screen.dart';
+import '../features/posts/domain/post.dart';
 import '../features/posts/presentation/publish_screen.dart';
 import '../features/profile/presentation/profile_screen.dart';
 import '../features/recorder/presentation/recorder_screen.dart';
@@ -48,6 +50,10 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/u/:username',
         builder: (_, state) =>
             ProfileScreen(username: state.pathParameters['username']),
+      ),
+      GoRoute(
+        path: '/p/:id/replies',
+        builder: (_, state) => RepliesScreen(post: state.extra! as Post),
       ),
       GoRoute(
         path: '/publish',

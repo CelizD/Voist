@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../interactions/presentation/like_button.dart';
 import '../../playback/presentation/post_player.dart';
 import '../../posts/domain/post.dart';
 import '../data/profile_repository_impl.dart';
@@ -390,6 +391,18 @@ class PostTile extends StatelessWidget {
                 if (post.category != null) post.category!,
               ].join(' · '),
               style: theme.textTheme.bodySmall,
+            ),
+            Row(
+              children: [
+                LikeButton(post: post),
+                TextButton.icon(
+                  key: Key('replies-${post.id}'),
+                  onPressed: () =>
+                      context.push('/p/${post.id}/replies', extra: post),
+                  icon: const Icon(Icons.mic_none),
+                  label: Text('${post.replies}'),
+                ),
+              ],
             ),
           ],
         ),

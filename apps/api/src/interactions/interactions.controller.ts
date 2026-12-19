@@ -1,0 +1,48 @@
+import {
+  Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req, UseGuards,
+} from '@nestjs/common';
+import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
+import { IsUUID } from 'class-validator';
+import { JwtAuthGuard } from '../auth/auth.guard';
+import { PageDto } from '../profiles/dto/profiles.dto';
+import { InteractionsService } from './interactions.service';
+
+type Req_ = { user: { sub: string } };
+
+class CreateReplyDto {
+  @IsUUID() assetId!: string;
+}
+
+@ApiTags('interactions')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard)
+@Controller()
+export class InteractionsController {
+  constructor(private readonly svc: InteractionsService) {}
+
+  @Post('posts/:id/like') @HttpCode(200) @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  like(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.like(req.user.sub, id); }
+
+  @Delete('posts/:id/like') @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  unlike(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.unlike(req.user.sub, id); }
+
+  @Get('users/me/likes')
+  myLikes(@Req() req: Req_, @Query() q: PageDto) { return this.svc.myLikes(req.user.sub, q.cursor, q.limit); }
+
+  @Post('posts/:id/replies') @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  reply(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateReplyDto) {
+    return this.svc.createReply(req.user.sub, id, dto.assetId);
+  }
+
+  @Get('posts/:id/replies')
+  replies(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Query() q: PageDto) {
+    return this.svc.listReplies(req.user.sub, id, q.cursor, q.limit);
+  }
+
+  @Delete('replies/:id') @HttpCode(204)
+  async removeReply(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { await this.svc.deleteReply(req.user.sub, id); }
+
+  @Post('replies/:id/play') @HttpCode(200) @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  playReply(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.playReply(req.user.sub, id); }
+}

@@ -15,6 +15,7 @@ class Post {
     required this.likes,
     required this.replies,
     this.authorName,
+    this.liked = false,
     this.listened = false,
     this.locked = false,
   });
@@ -40,6 +41,7 @@ class Post {
       replies: counts['replies'] as int? ?? 0,
       authorName: (j['author'] as Map)['displayName'] as String?,
       // Solo llega en los feeds: lo que la persona ya hizo con la publicación.
+      liked: ((j['viewer'] as Map?)?['liked'] as bool?) ?? false,
       listened: ((j['viewer'] as Map?)?['listened'] as bool?) ?? false,
       locked: ((j['viewer'] as Map?)?['locked'] as bool?) ?? false,
     );
@@ -61,6 +63,9 @@ class Post {
   final int replies;
   final String? authorName;
   final bool listened;
+
+  /// Si la persona le dio me gusta (solo llega con sesión).
+  final bool liked;
 
   /// OneListen que esta persona ya consumió o dejó caducar: se muestra bloqueado.
   final bool locked;

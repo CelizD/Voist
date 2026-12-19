@@ -1,0 +1,68 @@
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../../core/network/api_client.dart';
+import '../../../core/providers/providers.dart';
+import '../domain/interactions.dart';
+
+final interactionsRepositoryProvider = Provider<InteractionsRepository>(
+  (ref) => InteractionsRepositoryImpl(ref.watch(dioProvider)),
+);
+
+class InteractionsRepositoryImpl implements InteractionsRepository {
+  InteractionsRepositoryImpl(this._dio);
+
+  final Dio _dio;
+
+  Future<T> _guard<T>(Future<T> Function() f) async {
+    try {
+      return await f();
+    } catch (e) {
+      throw toApiException(e);
+    }
+  }
+
+  @override
+  Future<int> like(String postId) => _guard(() async {
+        final r = await _dio.post<Map<String, dynamic>>('/posts/$postId/like');
+        return r.data!['likes'] as int;
+      });
+
+  @override
+  Future<int> unlike(String postId) => _guard(() async {
+        final r =
+            await _dio.delete<Map<String, dynamic>>('/posts/$postId/like');
+        return r.data!['likes'] as int;
+      });
+
+  @override
+  Future<ReplyPage> replies(String postId, {String? cursor}) =>
+      _guard(() async {
+        final r = await _dio.get<Map<String, dynamic>>('/posts/$postId/replies',
+            queryParameters: {
+              'limit': 20,
+              if (cursor != null) 'cursor': cursor
+            });
+        return ReplyPage.fromJson(r.data!);
+      });
+
+  @override
+  Future<Reply> createReply(String postId, String assetId) => _guard(() async {
+        final r = await _dio.post<Map<String, dynamic>>(
+            '/posts/$postId/replies',
+            data: {'assetId': assetId});
+        return Reply.fromJson(r.data!);
+      });
+
+  @override
+  Future<void> deleteReply(String replyId) => _guard(() async {
+        await _dio.delete<void>('/replies/$replyId');
+      });
+
+  @override
+  Future<String> replyUrl(String replyId) => _guard(() async {
+        final r =
+            await _dio.post<Map<String, dynamic>>('/replies/$replyId/play');
+        return r.data!['url'] as String;
+      });
+}

@@ -61,6 +61,8 @@ model User {
   followers          Follow[]            @relation("following")
   listenSessions     ListenSession[]
   playHistory        PlayHistory[]
+  likes              Like[]
+  replies            Reply[]
   audioAssets        AudioAsset[]
   identities         AuthIdentity[]
   closeCircle        CloseFriend[]       @relation("circleOwner")
@@ -121,6 +123,8 @@ model Post {
   author         User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
   listenSessions ListenSession[]
   playHistory    PlayHistory[]
+  likes          Like[]
+  replies        Reply[]
   asset          AudioAsset?      @relation(fields: [assetId], references: [id])
 
   @@index([authorId, createdAt])
@@ -231,6 +235,7 @@ model AudioAsset {
   createdAt  DateTime         @default(now())
   owner      User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   post       Post?
+  reply      Reply?
 
   @@index([ownerId, createdAt])
 }
@@ -261,4 +266,36 @@ model AuthIdentity {
 
   @@unique([provider, providerUserId])
   @@index([userId])
+}
+
+// Me gusta: uno por persona y publicación; likeCount de Post se mantiene en la misma transacción.
+model Like {
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@id([userId, postId])
+  @@index([userId, createdAt])
+  @@index([postId])
+}
+
+// Respuesta de voz a una publicación (audio propósito REPLY, siempre de escucha ilimitada).
+model Reply {
+  id         String     @id @default(uuid())
+  postId     String
+  authorId   String
+  assetId    String     @unique
+  audioKey   String // clave S3 privada, nunca expuesta
+  durationMs Int
+  waveform   Json?
+  createdAt  DateTime   @default(now())
+  deletedAt  DateTime?
+  post       Post       @relation(fields: [postId], references: [id], onDelete: Cascade)
+  author     User       @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  asset      AudioAsset @relation(fields: [assetId], references: [id])
+
+  @@index([postId, createdAt])
+  @@index([authorId, createdAt])
 }

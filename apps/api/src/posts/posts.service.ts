@@ -94,7 +94,9 @@ export class PostsService {
       include: { author: { select: AUTHOR_SELECT } },
     });
     if (!post) throw new NotFoundException('Publicación no encontrada');
-    return this.view(post);
+    if (!viewerId) return this.view(post);
+    const liked = await this.prisma.like.findUnique({ where: { userId_postId: { userId: viewerId, postId: id } } });
+    return { ...this.view(post), viewer: { liked: !!liked } };
   }
 
   async update(authorId: string, id: string, dto: UpdatePostDto) {

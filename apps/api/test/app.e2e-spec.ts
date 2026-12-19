@@ -624,8 +624,8 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(titles(await discover('fran'))).not.toContain('g-una-vez');
       const f = await following('fran').expect(200);
       const item = f.body.items.find((i: any) => i.title === 'g-una-vez');
-      expect(item.viewer).toEqual({ listened: true, locked: true });
-      expect(f.body.items.find((i: any) => i.title === 'g-nuevo').viewer).toEqual({ listened: false, locked: false });
+      expect(item.viewer).toEqual({ liked: false, listened: true, locked: true });
+      expect(f.body.items.find((i: any) => i.title === 'g-nuevo').viewer).toEqual({ liked: false, listened: false, locked: false });
     });
 
     it('cuenta privada: sus publicaciones solo llegan a seguidores aceptados, no a solicitudes pendientes', async () => {
@@ -635,6 +635,161 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(titles(await discover('ivo'))).not.toContain('h-medio');
       expect(titles(await discover(null))).not.toContain('h-medio');
       expect(titles(await following('fran'))).toContain('h-medio'); // fran ya la seguía (aceptado)
+    });
+  });
+  describe('me gusta y respuestas de voz (F08)', () => {
+    let n = 0;
+    const mkPost = (authorKey: string, over: Record<string, unknown> = {}) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `i${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/i${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000], ...over,
+        } as any,
+      });
+    const replyAsset = (ownerKey: string, over: Record<string, unknown> = {}) =>
+      asset(ids[ownerKey], { purpose: 'REPLY', durationMs: 7000, ...over });
+    const like = (as: string, id: string) => api().post(`/v1/posts/${id}/like`).set(auth(as));
+    const unlike = (as: string, id: string) => api().delete(`/v1/posts/${id}/like`).set(auth(as));
+    const reply = async (as: string, postId: string, status = 201, over: Record<string, unknown> = {}) =>
+      api().post(`/v1/posts/${postId}/replies`).set(auth(as)).send({ assetId: (await replyAsset(as, over)).id }).expect(status);
+    const likesOf = async (id: string) => (await db.post.findUniqueOrThrow({ where: { id } })).likeCount;
+
+    beforeAll(async () => {
+      for (const u of ['olga', 'pablo', 'quino', 'rosa']) await seedUser(u);
+    });
+
+    it('me gusta: requiere sesión, es idempotente y el contador sigue a los likes reales', async () => {
+      const p = await mkPost('olga');
+      await api().post(`/v1/posts/${p.id}/like`).expect(401);
+      expect((await like('pablo', p.id).expect(200)).body).toEqual({ liked: true, likes: 1 });
+      expect((await like('pablo', p.id).expect(200)).body).toEqual({ liked: true, likes: 1 }); // repetir no suma
+      expect((await like('quino', p.id).expect(200)).body.likes).toBe(2);
+      expect((await unlike('pablo', p.id).expect(200)).body).toEqual({ liked: false, likes: 1 });
+      expect((await unlike('pablo', p.id).expect(200)).body.likes).toBe(1); // quitar de nuevo no resta
+      expect(await db.like.count({ where: { postId: p.id } })).toBe(1);
+    });
+
+    it('20 likes simultáneos de la misma persona cuentan uno solo', async () => {
+      const p = await mkPost('olga');
+      const rs = await Promise.all(Array.from({ length: 20 }, () => like('pablo', p.id)));
+      for (const r of rs) expect(r.status).toBe(200);
+      expect(await likesOf(p.id)).toBe(1);
+      expect(await db.like.count({ where: { postId: p.id } })).toBe(1);
+      const out = await Promise.all(Array.from({ length: 10 }, () => unlike('pablo', p.id)));
+      for (const r of out) expect(r.status).toBe(200);
+      expect(await likesOf(p.id)).toBe(0);
+    });
+
+    it('solo se puede dar like a lo que se puede ver (privado, bloqueos, borrado → 404)', async () => {
+      const priv = await mkPost('olga', { audience: 'PRIVATE' });
+      await like('pablo', priv.id).expect(404);
+      const pub = await mkPost('olga');
+      await api().post('/v1/users/pablo/block').set(auth('olga')).expect(204);
+      await like('pablo', pub.id).expect(404);
+      await api().delete('/v1/users/pablo/block').set(auth('olga')).expect(204);
+      await like('pablo', pub.id).expect(200);
+      await db.post.update({ where: { id: pub.id }, data: { deletedAt: new Date() } });
+      await like('quino', pub.id).expect(404);
+      await api().post('/v1/posts/no-es-uuid/like').set(auth('pablo')).expect(400);
+    });
+
+    it('el corazón aparece en el detalle y en el feed; "mis me gusta" lista y pagina', async () => {
+      const a = await mkPost('olga', { title: 'ia' });
+      const b = await mkPost('olga', { title: 'ib' });
+      const c = await mkPost('olga', { title: 'ic' });
+      await like('rosa', a.id); await like('rosa', b.id); await like('rosa', c.id);
+      expect((await api().get(`/v1/posts/${a.id}`).set(auth('rosa')).expect(200)).body.viewer).toEqual({ liked: true });
+      expect((await api().get(`/v1/posts/${a.id}`).set(auth('pablo')).expect(200)).body.viewer).toEqual({ liked: false });
+      expect((await api().get(`/v1/posts/${a.id}`).expect(200)).body.viewer).toBeUndefined();
+      const feed = await api().get('/v1/feed/discover?limit=50').set(auth('rosa')).expect(200);
+      expect(feed.body.items.find((i: any) => i.id === a.id).viewer.liked).toBe(true);
+
+      const p1 = await api().get('/v1/users/me/likes?limit=2').set(auth('rosa')).expect(200);
+      expect(p1.body.items.map((i: any) => i.title)).toEqual(['ic', 'ib']);
+      const p2 = await api().get(`/v1/users/me/likes?limit=2&cursor=${p1.body.nextCursor}`).set(auth('rosa')).expect(200);
+      expect(p2.body.items.map((i: any) => i.title)).toEqual(['ia']);
+      expect(p2.body.nextCursor).toBeNull();
+      expect(JSON.stringify(p1.body)).not.toMatch(/audioKey|segmentsMs|audio\//);
+      // Si deja de ser visible, sale de la lista.
+      await db.post.update({ where: { id: c.id }, data: { deletedAt: new Date() } });
+      expect((await api().get('/v1/users/me/likes').set(auth('rosa'))).body.items.map((i: any) => i.title)).toEqual(['ib', 'ia']);
+    });
+
+    it('respuesta de voz: crea, cuenta, lista en orden y no expone claves', async () => {
+      const p = await mkPost('olga');
+      const r1 = await reply('pablo', p.id);
+      expect(r1.body).toMatchObject({ postId: p.id, durationMs: 7000, author: { username: 'pablo' } });
+      expect(JSON.stringify(r1.body)).not.toMatch(/audioKey|assetId|audio\//);
+      const r2 = await reply('quino', p.id);
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).replyCount).toBe(2);
+      const list = await api().get(`/v1/posts/${p.id}/replies`).set(auth('olga')).expect(200);
+      expect(list.body.items.map((i: any) => i.id)).toEqual([r1.body.id, r2.body.id]);
+      const page1 = await api().get(`/v1/posts/${p.id}/replies?limit=1`).set(auth('olga')).expect(200);
+      const page2 = await api().get(`/v1/posts/${p.id}/replies?limit=1&cursor=${page1.body.nextCursor}`).set(auth('olga')).expect(200);
+      expect([page1.body.items[0].id, page2.body.items[0].id]).toEqual([r1.body.id, r2.body.id]);
+      expect(page2.body.nextCursor).toBeNull();
+      await api().get(`/v1/posts/${p.id}/replies`).expect(401);
+    });
+
+    it('valida el audio de la respuesta: ajeno, de otro propósito, sin procesar o ya usado', async () => {
+      const p = await mkPost('olga');
+      const post = (as: string, assetId: string) => api().post(`/v1/posts/${p.id}/replies`).set(auth(as)).send({ assetId });
+      await post('pablo', (await replyAsset('quino')).id).expect(400); // ajeno
+      await post('pablo', (await asset(ids.pablo, { purpose: 'POST' })).id).expect(400); // propósito POST
+      await post('pablo', (await replyAsset('pablo', { status: 'PROCESSING' })).id).expect(400);
+      const ok = await replyAsset('pablo');
+      await post('pablo', ok.id).expect(201);
+      await post('pablo', ok.id).expect(409); // ya usado
+      await post('pablo', 'nope').expect(400);
+    });
+
+    it('no se responde a lo que no se ve; respuestas de personas bloqueadas desaparecen para ambos', async () => {
+      const priv = await mkPost('olga', { audience: 'PRIVATE' });
+      await reply('pablo', priv.id, 404);
+      await api().get(`/v1/posts/${priv.id}/replies`).set(auth('pablo')).expect(404);
+
+      const p = await mkPost('olga');
+      const rp = await reply('pablo', p.id);
+      await reply('quino', p.id);
+      await api().post('/v1/users/pablo/block').set(auth('quino')).expect(204);
+      const seenByQuino = await api().get(`/v1/posts/${p.id}/replies`).set(auth('quino')).expect(200);
+      expect(seenByQuino.body.items.map((i: any) => i.author.username)).toEqual(['quino']);
+      await api().post(`/v1/replies/${rp.body.id}/play`).set(auth('quino')).expect(404);
+      const seenByPablo = await api().get(`/v1/posts/${p.id}/replies`).set(auth('pablo')).expect(200);
+      expect(seenByPablo.body.items.map((i: any) => i.author.username)).toEqual(['pablo']); // y a la inversa
+      await api().delete('/v1/users/pablo/block').set(auth('quino')).expect(204);
+    });
+
+    it('borrar: la autora o el autor de la publicación; un tercero no; el contador baja una sola vez', async () => {
+      const p = await mkPost('olga');
+      const r1 = await reply('pablo', p.id);
+      const r2 = await reply('pablo', p.id);
+      await api().delete(`/v1/replies/${r1.body.id}`).set(auth('quino')).expect(403);
+      await api().delete(`/v1/replies/${r1.body.id}`).set(auth('pablo')).expect(204);
+      await api().delete(`/v1/replies/${r1.body.id}`).set(auth('pablo')).expect(404); // ya borrada
+      await api().delete(`/v1/replies/${r2.body.id}`).set(auth('olga')).expect(204); // el autor modera su hilo
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).replyCount).toBe(0);
+      expect((await api().get(`/v1/posts/${p.id}/replies`).set(auth('olga'))).body.items).toEqual([]);
+    });
+
+    it('oír una respuesta: URL firmada de corta vida, solo si se puede ver la publicación', async () => {
+      const p = await mkPost('olga');
+      const r = await reply('pablo', p.id);
+      const play = await api().post(`/v1/replies/${r.body.id}/play`).set(auth('quino')).expect(200);
+      expect(play.body).toMatchObject({ durationMs: 7000, expiresInSeconds: 300 });
+      expect(play.body.url).toContain('https://s3.test/');
+      await db.post.update({ where: { id: p.id }, data: { audience: 'PRIVATE' } });
+      await api().post(`/v1/replies/${r.body.id}/play`).set(auth('quino')).expect(404);
+      await api().post(`/v1/replies/${r.body.id}/play`).set(auth('olga')).expect(200); // la dueña del hilo sí
+    });
+
+    it('las respuestas y los likes suben la posición en "Para ti"', async () => {
+      const cold = await mkPost('olga', { title: 'sin-nada' });
+      const hot = await mkPost('olga', { title: 'con-interaccion' });
+      await like('pablo', hot.id); await like('quino', hot.id); await reply('pablo', hot.id);
+      const order = (await api().get('/v1/feed/discover?limit=50').expect(200)).body.items.map((i: any) => i.title);
+      expect(order.indexOf('con-interaccion')).toBeLessThan(order.indexOf('sin-nada'));
+      expect(cold.id).toBeDefined();
     });
   });
 });
