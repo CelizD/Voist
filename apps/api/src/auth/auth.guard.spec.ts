@@ -10,6 +10,20 @@ const ctx = (role: string, required: string[]) => ({
 }) as unknown as ExecutionContext;
 
 describe('RolesGuard', () => {
+  const prev = process.env.ADMIN_MFA;
+  beforeAll(() => { process.env.ADMIN_MFA = 'off'; });
+  afterAll(() => { if (prev === undefined) delete process.env.ADMIN_MFA; else process.env.ADMIN_MFA = prev; });
+
+  it('con el segundo factor exigido, el personal sin él recibe MFA_REQUIRED', () => {
+    process.env.ADMIN_MFA = 'on';
+    try {
+      const g = new RolesGuard({ getAllAndOverride: () => ['MODERATOR'] } as unknown as Reflector);
+      expect(() => g.canActivate(ctx('ADMIN', ['MODERATOR']))).toThrow(/segundo factor/);
+      const withMfa = { getHandler: () => ({}), getClass: () => ({}), switchToHttp: () => ({ getRequest: () => ({ user: { role: 'ADMIN', mfa: true } }) }) } as unknown as ExecutionContext;
+      expect(g.canActivate(withMfa)).toBe(true);
+    } finally { process.env.ADMIN_MFA = 'off'; }
+  });
+
   const mk = (required: string[]) => new RolesGuard({ getAllAndOverride: () => required } as unknown as Reflector);
   it('permite rol igual o superior', () => {
     expect(mk(['MODERATOR']).canActivate(ctx('ADMIN', []))).toBe(true);

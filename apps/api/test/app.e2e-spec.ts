@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaClient } from '@prisma/client';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import request from 'supertest';
+import { matchStep, totp, stepAt } from '../src/admin/totp';
 import { SanctionsService } from '../src/moderation/sanctions.service';
 
 process.env.JWT_SECRET = 'e2e-secret';
@@ -21,6 +22,9 @@ const { StorageService } = require('../src/audio/storage.service');
 const { NotificationsService } = require('../src/notifications/notifications.service');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const WebSocketClient = require('ws');
+
+// El segundo factor del personal se prueba aparte (F12); en el resto de pruebas los tokens de personal no lo llevan.
+process.env.ADMIN_MFA = 'off';
 
 describe('Voist API (e2e, PostgreSQL real)', () => {
   let app: INestApplication;
@@ -2603,6 +2607,252 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(html.headers['content-type']).toMatch(/text\/html/);
       expect(html.text).toContain('Normas de la comunidad');
       expect(html.text).not.toContain('<script');
+    });
+  });
+
+  describe('F12: panel administrativo', () => {
+    let n = 0;
+    const mkPost = (authorKey: string, over: Record<string, unknown> = {}) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `f12-${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/f12-${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000], ...over,
+        } as any,
+      });
+    const staff = async (name: string, role: 'MODERATOR' | 'ADMIN' | 'SUPERADMIN') => {
+      await seedUser(name);
+      await db.user.update({ where: { id: ids[name] }, data: { role } });
+      tokens[name] = app.get(JwtService).sign({ sub: ids[name], role });
+    };
+    const get = (as: string, path: string) => api().get(`/v1/admin${path}`).set(auth(as));
+    const post = (as: string, path: string, body: object = {}) => api().post(`/v1/admin${path}`).set(auth(as)).send(body);
+    const audit = async (action: string) => db.auditLog.count({ where: { action } });
+    let ip = 0;
+    const fwd = (r: request.Test) => r.set('X-Forwarded-For', `10.13.0.${++ip}`);
+
+    beforeAll(async () => {
+      // Estas tablas no cuelgan de User: se vacían para que los conteos no arrastren ejecuciones anteriores.
+      await db.$executeRawUnsafe('TRUNCATE "AuditLog", "FeatureFlag", "Incident"');
+      for (const u of ['f12user', 'f12autor', 'f12otro']) await seedUser(u);
+      await staff('f12mod', 'MODERATOR');
+      await staff('f12boss', 'ADMIN');
+      await staff('f12root', 'SUPERADMIN');
+      app.getHttpAdapter().getInstance().set('trust proxy', true);
+    });
+
+    describe('segundo factor (F12.01)', () => {
+      beforeAll(() => { process.env.ADMIN_MFA = 'on'; });
+      afterAll(() => { process.env.ADMIN_MFA = 'off'; });
+
+      it('sin segundo factor el personal no entra a las rutas del panel; el resto de personas ni al estado', async () => {
+        const r = await get('f12boss', '/dashboard').expect(403);
+        expect(r.body.code).toBe('MFA_REQUIRED');
+        await get('f12mod', '/reports').expect(403); // también la cola de moderación de F11
+        await get('f12user', '/mfa').expect(403);
+        expect((await get('f12boss', '/mfa').expect(200)).body).toEqual({ enabled: false, required: true });
+        await api().get('/v1/admin/dashboard').expect(401);
+      });
+
+      it('activar: secreto, código erróneo, código bueno → token con mfa; el secreto no se guarda en claro', async () => {
+        await post('f12boss', '/mfa/verify', { code: '123456' }).expect(400); // aún no hay secreto
+        const setup = (await post('f12boss', '/mfa/setup').expect(200)).body;
+        expect(setup.secret).toMatch(/^[A-Z2-7]{32}$/);
+        expect(setup.otpauthUrl).toContain(`secret=${setup.secret}`);
+        const stored = (await db.user.findUniqueOrThrow({ where: { id: ids.f12boss } })).mfaSecret!;
+        expect(stored).not.toContain(setup.secret);
+        await post('f12boss', '/mfa/enable', { code: '000000' }).expect(401);
+        await post('f12boss', '/mfa/enable', { code: 'abc' }).expect(400);
+        const code = totp(setup.secret, stepAt(Date.now()));
+        const ok = (await post('f12boss', '/mfa/enable', { code }).expect(200)).body;
+        expect(ok.accessToken).toBeTruthy();
+        tokens.f12bossMfa = ok.accessToken;
+        await get('f12bossMfa', '/dashboard').expect(200);
+        await post('f12boss', '/mfa/setup').expect(409); // ya activo
+        // El mismo código no sirve dos veces (ni en la misma ventana).
+        await post('f12boss', '/mfa/verify', { code }).expect(401);
+        // Uno posterior sí: se pide de nuevo al caducar la sesión.
+        const next = totp(setup.secret, stepAt(Date.now()) + 1);
+        expect(matchStep(setup.secret, next)).not.toBeNull();
+        await post('f12boss', '/mfa/verify', { code: next }).expect(200);
+        ids.f12bossSecret = setup.secret as never;
+        expect(await audit('MFA_ENABLED')).toBeGreaterThanOrEqual(1);
+      });
+
+      it('el token con mfa no salta los roles; solo un SUPERADMIN restablece el factor perdido', async () => {
+        await post('f12mod', '/mfa/setup').expect(200);
+        const secret = (await post('f12mod', '/mfa/setup').expect(200)).body.secret; // repetible hasta confirmar
+        const t = (await post('f12mod', '/mfa/enable', { code: totp(secret, stepAt(Date.now())) }).expect(200)).body.accessToken;
+        tokens.f12modMfa = t;
+        await get('f12modMfa', '/dashboard').expect(200);
+        await get('f12modMfa', '/audit').expect(403); // es de administradores
+        await post('f12boss', `/users/${ids.f12mod}/mfa/reset`).expect(403); // el token sin mfa ni siquiera pasa; y no es SUPERADMIN
+        await post('f12bossMfa', `/users/${ids.f12mod}/mfa/reset`).expect(403);
+        // La persona superadmin también necesita su factor.
+        const rs = (await post('f12root', '/mfa/setup').expect(200)).body.secret;
+        tokens.f12rootMfa = (await post('f12root', '/mfa/enable', { code: totp(rs, stepAt(Date.now())) }).expect(200)).body.accessToken;
+        await post('f12rootMfa', `/users/${ids.f12mod}/mfa/reset`).expect(204);
+        const row = await db.user.findUniqueOrThrow({ where: { id: ids.f12mod } });
+        expect([row.mfaSecret, row.mfaEnabledAt]).toEqual([null, null]);
+        await post('f12mod', '/mfa/setup').expect(200); // puede volver a enrolarse
+        expect(await audit('MFA_RESET')).toBe(1);
+      });
+    });
+
+    it('dashboard: cuenta lo que hay y lo que necesita atención', async () => {
+      const before = (await get('f12mod', '/dashboard').expect(200)).body;
+      const p = await mkPost('f12autor');
+      await db.post.update({ where: { id: p.id }, data: { hiddenAt: new Date() } });
+      await db.user.update({ where: { id: ids.f12otro }, data: { suspendedAt: new Date() } });
+      const r = await db.report.create({ data: { reporterId: ids.f12user, targetType: 'POST', targetId: p.id, targetOwnerId: ids.f12autor, reason: 'ILLEGAL', severity: 'CRITICAL', dueAt: new Date(Date.now() - 1000) } });
+      await db.audioAsset.create({ data: { ownerId: ids.f12autor, purpose: 'POST', status: 'PROCESSING', rawKey: 'raw/s', createdAt: new Date(Date.now() - 3_600_000) } });
+      const after = (await get('f12mod', '/dashboard').expect(200)).body;
+      expect(after.posts.hidden - before.posts.hidden).toBe(1);
+      expect(after.posts.total - before.posts.total).toBe(1);
+      expect(after.users.suspended - before.users.suspended).toBe(1);
+      expect(after.reports.open - before.reports.open).toBe(1);
+      expect(after.reports.overdue - before.reports.overdue).toBe(1);
+      expect(after.reports.critical - before.reports.critical).toBe(1);
+      expect(after.audio.stuck - before.audio.stuck).toBe(1);
+      await db.report.delete({ where: { id: r.id } });
+      await db.user.update({ where: { id: ids.f12otro }, data: { suspendedAt: null } });
+      await get('f12user', '/dashboard').expect(403);
+    });
+
+    it('métricas: una serie por día, con las altas de hoy', async () => {
+      const m = (await get('f12mod', '/metrics?days=7').expect(200)).body;
+      expect(m.series).toHaveLength(7);
+      expect(m.series[6].date).toBe(new Date().toISOString().slice(0, 10));
+      expect(m.series[6].users).toBeGreaterThanOrEqual(5);
+      expect(m.totals.users).toBe(m.series.reduce((a: number, x: any) => a + x.users, 0));
+      await get('f12mod', '/metrics?days=500').expect(400);
+    });
+
+    it('usuarios: búsqueda, detalle y cambio de rol solo por superadmin, nunca el propio', async () => {
+      const found = (await get('f12mod', '/users?q=f12au').expect(200)).body.items;
+      expect(found.map((u: any) => u.username)).toEqual(['f12autor']);
+      expect(JSON.stringify(found)).not.toContain('passwordHash');
+      expect((await get('f12mod', '/users?role=SUPERADMIN&suspended=false').expect(200)).body.items.every((u: any) => u.role === 'SUPERADMIN')).toBe(true);
+      const d = (await get('f12mod', `/users/${ids.f12autor}`).expect(200)).body;
+      expect(d).toMatchObject({ username: 'f12autor', counts: { posts: expect.any(Number) } });
+      expect(JSON.stringify(d)).not.toContain('mfaSecret');
+      await get('f12mod', `/users/00000000-0000-4000-8000-000000000000`).expect(404);
+
+      await post('f12boss', `/users/${ids.f12otro}/role`, { role: 'MODERATOR' }).expect(403);
+      await post('f12root', `/users/${ids.f12root}/role`, { role: 'USER' }).expect(403);
+      await post('f12root', `/users/${ids.f12otro}/role`, { role: 'GOD' }).expect(400);
+      await db.refreshToken.create({ data: { userId: ids.f12otro, tokenHash: 'h-f12', expiresAt: new Date(Date.now() + 1e9) } });
+      await post('f12root', `/users/${ids.f12otro}/role`, { role: 'MODERATOR' }).expect(200);
+      expect((await db.user.findUniqueOrThrow({ where: { id: ids.f12otro } })).role).toBe('MODERATOR');
+      expect(await db.refreshToken.count({ where: { userId: ids.f12otro, revokedAt: null } })).toBe(0);
+      expect(await db.auditLog.count({ where: { action: 'ROLE_SET', targetId: ids.f12otro } })).toBe(1);
+      // Al quitarle el rol se borra su segundo factor: si vuelve al personal, se enrola de cero.
+      await db.user.update({ where: { id: ids.f12otro }, data: { mfaSecret: 'x', mfaEnabledAt: new Date() } });
+      await post('f12root', `/users/${ids.f12otro}/role`, { role: 'USER' }).expect(200);
+      const demoted = await db.user.findUniqueOrThrow({ where: { id: ids.f12otro } });
+      expect([demoted.mfaSecret, demoted.mfaEnabledAt]).toEqual([null, null]);
+    });
+
+    it('publicaciones: buscar, ocultar, devolver, retirar y restaurar (solo administradores) con registro', async () => {
+      const p = await mkPost('f12autor', { title: 'Reflexión rara f12' });
+      expect((await get('f12mod', '/posts?q=rara f12').expect(200)).body.items.map((x: any) => x.id)).toEqual([p.id]);
+      await post('f12mod', `/posts/${p.id}/hide`).expect(403);
+      await post('f12boss', `/posts/${p.id}/borrar`).expect(400);
+      await api().get(`/v1/posts/${p.id}`).set(auth('f12user')).expect(200);
+      await post('f12boss', `/posts/${p.id}/hide`, { note: 'revisión' }).expect(200);
+      await api().get(`/v1/posts/${p.id}`).set(auth('f12user')).expect(404);
+      expect((await get('f12mod', '/posts?state=hidden').expect(200)).body.items.map((x: any) => x.id)).toContain(p.id);
+      expect((await get('f12mod', '/posts?state=visible&q=rara f12').expect(200)).body.items).toEqual([]);
+      await post('f12boss', `/posts/${p.id}/unhide`).expect(200);
+      await api().get(`/v1/posts/${p.id}`).set(auth('f12user')).expect(200);
+      await post('f12boss', `/posts/${p.id}/remove`).expect(200);
+      expect((await get('f12mod', '/posts?state=removed').expect(200)).body.items.map((x: any) => x.id)).toContain(p.id);
+      await api().get(`/v1/posts/${p.id}`).set(auth('f12user')).expect(404);
+      await post('f12boss', `/posts/${p.id}/restore`).expect(200);
+      await api().get(`/v1/posts/${p.id}`).set(auth('f12user')).expect(200);
+      await post('f12boss', `/posts/00000000-0000-4000-8000-000000000000/hide`).expect(404);
+      const acts = (await db.auditLog.findMany({ where: { targetId: p.id }, orderBy: { createdAt: 'asc' } })).map((a) => a.action);
+      expect(acts).toEqual(['POST_HIDE', 'POST_UNHIDE', 'POST_REMOVE', 'POST_RESTORE']);
+    });
+
+    it('almacenamiento y audio: bytes por uso y dueños; fallidos y atascados', async () => {
+      await seedUser('f12peso');
+      const mk = (status: string, extra: Record<string, unknown> = {}) =>
+        db.audioAsset.create({ data: { ownerId: ids.f12peso, purpose: 'POST', status, rawKey: 'raw/p', key: 'k', sizeBytes: 1000, ...extra } as any });
+      await mk('READY', { sizeBytes: 2_000_000_000 });
+      await mk('READY', { sizeBytes: 2_000_000_000 });
+      await mk('READY', { sizeBytes: 1_000_000_000 });
+      await mk('READY', { purpose: 'MESSAGE', sizeBytes: 2000 });
+      const failed = await mk('FAILED', { error: 'formato no soportado', sizeBytes: null });
+      const stuck = await mk('UPLOADING', { createdAt: new Date(Date.now() - 3_600_000), sizeBytes: null });
+      const fresh = await mk('UPLOADING', { sizeBytes: null });
+      const st = (await get('f12mod', '/storage').expect(200)).body;
+      expect(st.topOwners[0]).toMatchObject({ username: 'f12peso', bytes: 5_000_002_000 }); // más que un entero de 32 bits
+      expect(st.byPurpose.find((b: any) => b.purpose === 'MESSAGE').bytes).toBeGreaterThanOrEqual(2000);
+      expect(st.totalBytes).toBeGreaterThanOrEqual(5_000_002_000);
+      const au = (await get('f12mod', '/audio').expect(200)).body;
+      expect(au.failed.find((f: any) => f.id === failed.id).error).toBe('formato no soportado');
+      expect(au.stuck.map((x: any) => x.id)).toContain(stuck.id);
+      expect(au.stuck.map((x: any) => x.id)).not.toContain(fresh.id);
+      expect(au.counts.READY).toBeGreaterThanOrEqual(2);
+    });
+
+    it('funcionalidades: se habilitan, la app las lee sin sesión y sin notas internas', async () => {
+      await api().put('/v1/admin/flags/echo').set(auth('f12mod')).send({ enabled: true }).expect(403);
+      await api().put('/v1/admin/flags/Eco!').set(auth('f12boss')).send({ enabled: true }).expect(400);
+      await api().put('/v1/admin/flags/echo').set(auth('f12boss')).send({ enabled: 'si' }).expect(400);
+      await api().put('/v1/admin/flags/echo').set(auth('f12boss')).send({ enabled: true, note: 'nota interna' }).expect(200);
+      await api().put('/v1/admin/flags/min-app-version').set(auth('f12boss')).send({ enabled: true, value: '1.4.0' }).expect(200);
+      const cfg = (await api().get('/v1/config').expect(200)).body;
+      expect(cfg.flags.echo).toEqual({ enabled: true });
+      expect(cfg.flags['min-app-version']).toEqual({ enabled: true, value: '1.4.0' });
+      expect(JSON.stringify(cfg)).not.toContain('nota interna');
+      await api().put('/v1/admin/flags/echo').set(auth('f12boss')).send({ enabled: false }).expect(200);
+      expect((await api().get('/v1/config')).body.flags.echo.enabled).toBe(false);
+      expect((await get('f12boss', '/flags').expect(200)).body.items.map((f: any) => f.key)).toEqual(['echo', 'min-app-version']);
+      await api().delete('/v1/admin/flags/echo').set(auth('f12boss')).expect(204);
+      await api().delete('/v1/admin/flags/echo').set(auth('f12boss')).expect(404);
+      expect(await audit('FLAG_SET')).toBe(3);
+    });
+
+    it('incidencias: se abren, llevan cronología y una resuelta no se reabre', async () => {
+      await post('f12mod', '/incidents', { title: 'Cola de audio lenta', severity: 'HIGH' }).expect(403);
+      await post('f12boss', '/incidents', { title: 'x', severity: 'HIGH' }).expect(400);
+      const i = (await post('f12boss', '/incidents', { title: 'Cola de audio lenta', severity: 'HIGH', description: 'El worker tarda' }).expect(201)).body;
+      expect(i).toMatchObject({ status: 'OPEN', severity: 'HIGH' });
+      await api().patch(`/v1/admin/incidents/${i.id}`).set(auth('f12boss')).send({ status: 'MONITORING', note: 'Reiniciamos el worker' }).expect(200);
+      const done = (await api().patch(`/v1/admin/incidents/${i.id}`).set(auth('f12boss')).send({ status: 'RESOLVED' }).expect(200)).body;
+      expect(done.resolvedAt).not.toBeNull();
+      expect(done.timeline.map((t: any) => t.text)).toEqual(['Incidencia abierta', 'Estado: OPEN → MONITORING', 'Reiniciamos el worker', 'Estado: MONITORING → RESOLVED']);
+      await api().patch(`/v1/admin/incidents/${i.id}`).set(auth('f12boss')).send({ status: 'OPEN' }).expect(409);
+      expect((await get('f12mod', '/incidents?status=OPEN').expect(200)).body.items.find((x: any) => x.id === i.id)).toBeUndefined();
+      expect((await get('f12mod', '/incidents').expect(200)).body.items.find((x: any) => x.id === i.id)).toBeTruthy();
+      expect((await get('f12mod', '/dashboard').expect(200)).body.incidents.open).toBeGreaterThanOrEqual(0);
+    });
+
+    it('la página /admin se sirve con el panel completo y su script es JavaScript válido', async () => {
+      const page = await api().get('/admin').expect(200);
+      for (const w of ['Resumen', 'Funcionalidades', 'Incidencias', 'Auditoría', 'segundo factor']) expect(page.text).toContain(w);
+      const script = /<script>([\s\S]*)<\/script>/.exec(page.text)![1];
+      expect(() => new Function(script)).not.toThrow();
+      expect(page.headers['content-security-policy']).toContain("default-src 'none'");
+    });
+
+    it('auditoría: solo administradores; filtra por acción y por persona; también las acciones de moderación', async () => {
+      await get('f12mod', '/audit').expect(403);
+      const all = (await get('f12boss', '/audit?limit=100').expect(200)).body.items;
+      expect(all.length).toBeGreaterThan(5);
+      expect(all[0].at >= all[all.length - 1].at).toBe(true);
+      const onlyHide = (await get('f12boss', '/audit?action=POST_HIDE').expect(200)).body.items;
+      expect(onlyHide.length).toBeGreaterThanOrEqual(1);
+      expect(onlyHide.every((x: any) => x.action === 'POST_HIDE' && x.actorId === ids.f12boss)).toBe(true);
+      expect((await get('f12boss', `/audit?actorId=${ids.f12root}`).expect(200)).body.items.every((x: any) => x.actorId === ids.f12root)).toBe(true);
+      const page1 = (await get('f12boss', '/audit?limit=2').expect(200)).body;
+      expect(page1.items).toHaveLength(2);
+      const page2 = (await get('f12boss', `/audit?limit=2&cursor=${page1.nextCursor}`).expect(200)).body;
+      expect(page2.items.map((x: any) => x.id)).not.toContain(page1.items[0].id);
+      const mod = (await get('f12boss', '/audit?source=moderation&limit=5').expect(200)).body;
+      expect(mod.items[0]).toHaveProperty('actorId');
+      await get('f12boss', '/audit?source=otra').expect(400);
     });
   });
 });

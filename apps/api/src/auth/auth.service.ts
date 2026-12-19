@@ -20,7 +20,8 @@ const RESET_TTL_MS = 3600 * 1000;
 export const sha256 = (v: string) => createHash('sha256').update(v).digest('hex');
 const newToken = () => randomBytes(48).toString('base64url');
 
-export interface JwtPayload { sub: string; role: Role }
+/** `mfa`: el personal ya confirmó su segundo factor en esta sesión (F12.01). */
+export interface JwtPayload { sub: string; role: Role; mfa?: boolean }
 
 @Injectable()
 export class AuthService {

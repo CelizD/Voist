@@ -30,6 +30,7 @@ async function api(path, opts = {}) {
   const r = await fetch('/v1' + path, { ...opts, headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: opts.body ? JSON.stringify(opts.body) : undefined });
   if (r.status === 204) return null;
   const j = await r.json().catch(() => ({}));
+  if (r.status === 403 && j.code === 'MFA_REQUIRED' && !path.startsWith('/admin/mfa')) { mfa(); throw new Error(j.message); }
   if (!r.ok) throw new Error(Array.isArray(j.message) ? j.message.join(' ') : (j.message || 'Error ' + r.status));
   return j;
 }
@@ -46,22 +47,144 @@ function login() {
       token = r.accessToken; me = r.user;
       document.getElementById('who').textContent = '@' + me.username + ' · ' + me.role;
       document.getElementById('out').hidden = false;
-      list('OPEN');
+      mfa();
     } catch (e) { msg.textContent = e.message; go.disabled = false; }
   } }, 'Entrar');
   app.append($('div', { class: 'card' }, $('div', { class: 'row' }, id), $('div', { class: 'row' }, pw), go, msg));
 }
 document.getElementById('out').onclick = () => { token = null; me = null; document.getElementById('who').textContent = ''; document.getElementById('out').hidden = true; login(); };
+const fmtB = (n) => n > 1e9 ? (n / 1e9).toFixed(2) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : n + ' B';
+const NAV = [['Resumen', () => home()], ['Reportes', () => list('OPEN')], ['Apelaciones', () => appeals()], ['Usuarios', () => usersView()], ['Publicaciones', () => postsView()],
+  ['Audio', () => audioView()], ['Funcionalidades', () => flagsView()], ['Incidencias', () => incidentsView()], ['Auditoría', () => auditView()]];
+function nav(...children) {
+  const isAdmin = ['ADMIN', 'SUPERADMIN'].includes(me.role);
+  const bar = $('div', { class: 'row' }, ...NAV.filter(([n]) => isAdmin || !['Apelaciones', 'Auditoría', 'Funcionalidades'].includes(n)).map(([n, f]) => $('button', { class: 'sec', onclick: f }, n)));
+  app.replaceChildren(bar, ...children);
+}
+const fail = (e) => nav($('p', { class: 'err' }, e.message));
+const table = (cols, rows) => $('table', { style: 'width:100%;border-collapse:collapse' }, $('tr', {}, ...cols.map((c) => $('th', { style: 'text-align:left;padding:4px;border-bottom:1px solid #333' }, c))),
+  ...rows.map((r) => $('tr', {}, ...r.map((v) => $('td', { style: 'padding:4px;border-bottom:1px solid #222' }, v instanceof Node ? v : String(v ?? '—'))))));
+// Segundo factor: sin él el servidor responde MFA_REQUIRED en todo lo del panel.
+async function mfa() {
+  app.replaceChildren($('p', { class: 'muted' }, 'Cargando…'));
+  try {
+    const st = await api('/admin/mfa');
+    const code = $('input', { placeholder: 'Código de 6 dígitos', inputmode: 'numeric', maxlength: '6', autocomplete: 'one-time-code' });
+    const msg = $('p', { class: 'err' });
+    const box = [$('h3', {}, st.enabled ? 'Confirma tu segundo factor' : 'Activa tu segundo factor')];
+    if (!st.enabled) {
+      const s = await api('/admin/mfa/setup', { method: 'POST' });
+      box.push($('p', { class: 'muted' }, 'Añade esta clave a tu app de autenticación (Google Authenticator, Authy, 1Password…) y escribe el código que muestre.'),
+        $('p', {}, $('code', {}, s.secret)), $('p', { class: 'muted' }, s.otpauthUrl));
+    }
+    const go = $('button', { onclick: async () => {
+      go.disabled = true; msg.textContent = '';
+      try { const r = await api('/admin/mfa/' + (st.enabled ? 'verify' : 'enable'), { method: 'POST', body: { code: code.value.trim() } }); token = r.accessToken; home(); }
+      catch (e) { msg.textContent = e.message; go.disabled = false; }
+    } }, 'Continuar');
+    app.replaceChildren($('div', { class: 'card' }, ...box, $('div', { class: 'row' }, code, go), msg));
+  } catch (e) { app.replaceChildren($('p', { class: 'err' }, e.message)); }
+}
+async function home() {
+  try {
+    const [d, m] = await Promise.all([api('/admin/dashboard'), api('/admin/metrics?days=14')]);
+    const tile = (t, v, sub) => $('div', { class: 'card', style: 'flex:1;min-width:150px' }, $('div', { class: 'muted' }, t), $('div', { style: 'font-size:1.6rem' }, String(v)), $('div', { class: 'muted' }, sub || ''));
+    nav($('div', { class: 'row' }, tile('Usuarios', d.users.total, '+' + d.users.last24h + ' en 24 h · ' + d.users.suspended + ' suspendidos'), tile('Publicaciones', d.posts.total, '+' + d.posts.last24h + ' en 24 h · ' + d.posts.hidden + ' ocultas')),
+      $('div', { class: 'row' }, tile('Reportes abiertos', d.reports.open, d.reports.critical + ' críticos · ' + d.reports.overdue + ' fuera de plazo'), tile('Apelaciones', d.appeals.open), tile('Incidencias abiertas', d.incidents.open)),
+      $('div', { class: 'card' }, $('b', {}, 'Audio'), $('div', {}, 'Subiendo ' + d.audio.uploading + ' · procesando ' + d.audio.processing + ' · listos ' + d.audio.ready + ' · fallidos ' + d.audio.failed + ' · atascados ' + d.audio.stuck)),
+      $('h3', {}, 'Últimos 14 días (totales: ' + m.totals.users + ' altas, ' + m.totals.posts + ' publicaciones, ' + m.totals.replies + ' respuestas, ' + m.totals.listens + ' escuchas)'),
+      table(['Día', 'Altas', 'Publicaciones', 'Respuestas', 'Escuchas'], m.series.slice().reverse().map((r) => [r.date, r.users, r.posts, r.replies, r.listens])));
+  } catch (e) { fail(e); }
+}
+async function usersView(q = '', cursor) {
+  try {
+    const search = $('input', { placeholder: 'Buscar usuario o correo', value: q });
+    const d = await api('/admin/users?limit=25&q=' + encodeURIComponent(q) + (cursor ? '&cursor=' + cursor : ''));
+    nav($('div', { class: 'row' }, search, $('button', { onclick: () => usersView(search.value) }, 'Buscar')),
+      table(['Usuario', 'Rol', 'Estado', 'Alta', ''], d.items.map((u) => ['@' + u.username, u.role, u.bannedAt ? 'baja' : u.suspendedAt ? 'suspendido' : u.deletedAt ? 'eliminado' : 'activo', when(u.createdAt), $('button', { class: 'sec', onclick: () => userView(u.id) }, 'Ver')])),
+      ...(d.nextCursor ? [$('button', { class: 'sec', onclick: () => usersView(q, d.nextCursor) }, 'Más')] : []));
+  } catch (e) { fail(e); }
+}
+async function userView(id) {
+  try {
+    const u = await api('/admin/users/' + id);
+    const isRoot = me.role === 'SUPERADMIN';
+    const msg = $('p', {});
+    const role = $('select', {}, ...['USER', 'MODERATOR', 'ADMIN', 'SUPERADMIN'].map((r) => { const o = $('option', { value: r }, r); if (r === u.role) o.selected = true; return o; }));
+    nav($('button', { class: 'sec', onclick: () => usersView() }, '← Usuarios'),
+      $('div', { class: 'card' }, $('b', {}, '@' + u.username + ' · ' + u.role), $('div', { class: 'muted' }, u.email + ' · alta ' + when(u.createdAt)),
+        $('div', {}, 'Publicaciones ' + u.counts.posts + ' · respuestas ' + u.counts.replies + ' · denuncias recibidas ' + u.counts.reportsAgainst + ' · hechas ' + u.counts.reportsMade + ' · sanciones ' + u.counts.sanctions),
+        $('div', {}, 'Almacenamiento: ' + fmtB(u.storageBytes) + ' · segundo factor: ' + (u.mfaEnabledAt ? 'sí' : 'no')),
+        ...(u.suspendedAt ? [$('div', { class: 'err' }, (u.bannedAt ? 'Baja' : 'Suspendido') + ': ' + (u.suspensionReason || ''))] : [])),
+      ...(isRoot ? [$('div', { class: 'row' }, role, $('button', { onclick: async () => { try { await api('/admin/users/' + id + '/role', { method: 'POST', body: { role: role.value } }); userView(id); } catch (e) { msg.className = 'err'; msg.textContent = e.message; } } }, 'Cambiar rol'),
+        $('button', { class: 'bad', onclick: async () => { if (confirm('¿Restablecer su segundo factor?')) { try { await api('/admin/users/' + id + '/mfa/reset', { method: 'POST' }); userView(id); } catch (e) { msg.className = 'err'; msg.textContent = e.message; } } } }, 'Restablecer segundo factor'))] : []), msg);
+    const sanc = await api('/admin/users/' + id + '/sanctions');
+    app.append($('h3', {}, 'Sanciones'), table(['Tipo', 'Motivo', 'Fecha', 'Estado'], sanc.items.map((s) => [s.type, s.reason, when(s.createdAt), s.revokedAt ? 'revocada' : s.active ? 'vigente' : 'registrada'])));
+  } catch (e) { fail(e); }
+}
+async function postsView(state = '', q = '', cursor) {
+  try {
+    const isAdmin = ['ADMIN', 'SUPERADMIN'].includes(me.role);
+    const sel = $('select', { onchange: () => postsView(sel.value, search.value) }, ...[['', 'Todas'], ['visible', 'Visibles'], ['hidden', 'Ocultas'], ['removed', 'Retiradas']].map(([v, l]) => { const o = $('option', { value: v }, l); if (v === state) o.selected = true; return o; }));
+    const search = $('input', { placeholder: 'Título o descripción', value: q });
+    const d = await api('/admin/posts?limit=25&state=' + state + '&q=' + encodeURIComponent(q) + (cursor ? '&cursor=' + cursor : ''));
+    const act = (p, a, l) => $('button', { class: 'sec', onclick: async () => { try { await api('/admin/posts/' + p.id + '/' + a, { method: 'POST', body: {} }); postsView(state, q); } catch (e) { alert(e.message); } } }, l);
+    nav($('div', { class: 'row' }, sel, search, $('button', { onclick: () => postsView(sel.value, search.value) }, 'Buscar')),
+      table(['Título', 'Autor', 'Estado', 'Fecha', ''], d.items.map((p) => [p.title || '(sin título)', '@' + p.author, p.deletedAt ? 'retirada' : p.hiddenAt ? 'oculta' : 'visible', when(p.createdAt),
+        isAdmin ? $('span', {}, ...(p.deletedAt ? [act(p, 'restore', 'Restaurar')] : p.hiddenAt ? [act(p, 'unhide', 'Mostrar'), act(p, 'remove', 'Retirar')] : [act(p, 'hide', 'Ocultar'), act(p, 'remove', 'Retirar')])) : ''])),
+      ...(d.nextCursor ? [$('button', { class: 'sec', onclick: () => postsView(state, q, d.nextCursor) }, 'Más')] : []));
+  } catch (e) { fail(e); }
+}
+async function audioView() {
+  try {
+    const [a, st] = await Promise.all([api('/admin/audio'), api('/admin/storage')]);
+    nav($('div', { class: 'card' }, $('b', {}, 'Procesamiento'), $('div', {}, Object.entries(a.counts).map(([k, v]) => k + ': ' + v).join(' · '))),
+      $('h3', {}, 'Atascados (más de ' + a.stuckAfterMinutes + ' min)'), table(['Audio', 'Uso', 'Estado', 'Desde'], a.stuck.map((x) => [x.id.slice(0, 8), x.purpose, x.status, when(x.createdAt)])),
+      $('h3', {}, 'Fallidos recientes'), table(['Audio', 'Uso', 'Error', 'Fecha'], a.failed.map((x) => [x.id.slice(0, 8), x.purpose, x.error, when(x.createdAt)])),
+      $('h3', {}, 'Almacenamiento: ' + fmtB(st.totalBytes) + ' en ' + st.assets + ' audios'), table(['Uso', 'Audios', 'Tamaño'], st.byPurpose.map((b) => [b.purpose, b.assets, fmtB(b.bytes)])),
+      $('h3', {}, 'Mayores consumos'), table(['Usuario', 'Audios', 'Tamaño'], st.topOwners.map((o) => ['@' + (o.username || '?'), o.assets, fmtB(o.bytes)])));
+  } catch (e) { fail(e); }
+}
+async function flagsView() {
+  try {
+    const d = await api('/admin/flags');
+    const key = $('input', { placeholder: 'clave (a-z, 0-9, _ . -)' }), val = $('input', { placeholder: 'valor (opcional)' }), on = $('input', { type: 'checkbox' });
+    const save = async (k, enabled, value) => { try { await api('/admin/flags/' + k, { method: 'PUT', body: { enabled, value: value || undefined } }); flagsView(); } catch (e) { alert(e.message); } };
+    nav(table(['Clave', 'Activa', 'Valor', ''], d.items.map((f) => [f.key, f.enabled ? 'sí' : 'no', f.value, $('span', {}, $('button', { class: 'sec', onclick: () => save(f.key, !f.enabled, f.value) }, f.enabled ? 'Apagar' : 'Encender'),
+      $('button', { class: 'bad', onclick: async () => { if (confirm('¿Borrar?')) { await api('/admin/flags/' + f.key, { method: 'DELETE' }); flagsView(); } } }, 'Borrar'))])),
+      $('div', { class: 'row' }, key, val, $('label', {}, on, ' activa'), $('button', { onclick: () => save(key.value, on.checked, val.value) }, 'Guardar')));
+  } catch (e) { fail(e); }
+}
+async function incidentsView() {
+  try {
+    const isAdmin = ['ADMIN', 'SUPERADMIN'].includes(me.role);
+    const d = await api('/admin/incidents');
+    const title = $('input', { placeholder: 'Título' }), sev = $('select', {}, ...['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].map((v) => $('option', { value: v }, v)));
+    const patch = async (i, body) => { try { await api('/admin/incidents/' + i.id, { method: 'PATCH', body }); incidentsView(); } catch (e) { alert(e.message); } };
+    nav(...(isAdmin ? [$('div', { class: 'row' }, title, sev, $('button', { onclick: async () => { try { await api('/admin/incidents', { method: 'POST', body: { title: title.value, severity: sev.value } }); incidentsView(); } catch (e) { alert(e.message); } } }, 'Abrir incidencia'))] : []),
+      ...d.items.map((i) => $('div', { class: 'card' }, $('div', { class: 'row' }, $('b', {}, i.title), $('span', { class: 'tag' }, i.severity), $('span', { class: 'tag' }, i.status), $('span', { class: 'muted' }, when(i.createdAt))),
+        ...i.timeline.map((t) => $('div', { class: 'muted' }, when(t.at) + ' — ' + t.text)),
+        ...(isAdmin && i.status !== 'RESOLVED' ? [$('div', { class: 'row' }, $('button', { class: 'sec', onclick: () => { const n = prompt('Nota'); if (n) patch(i, { note: n }); } }, 'Añadir nota'), ...(i.status === 'OPEN' ? [$('button', { class: 'sec', onclick: () => patch(i, { status: 'MONITORING' }) }, 'En seguimiento')] : []), $('button', { onclick: () => patch(i, { status: 'RESOLVED' }) }, 'Resolver'))] : []))));
+  } catch (e) { fail(e); }
+}
+async function auditView(source = 'admin', cursor) {
+  try {
+    const sel = $('select', { onchange: () => auditView(sel.value) }, ...[['admin', 'Panel'], ['moderation', 'Moderación']].map(([v, l]) => { const o = $('option', { value: v }, l); if (v === source) o.selected = true; return o; }));
+    const d = await api('/admin/audit?limit=50&source=' + source + (cursor ? '&cursor=' + cursor : ''));
+    nav($('div', { class: 'row' }, sel), table(['Cuándo', 'Quién', 'Acción', 'Sobre', 'Detalle'], d.items.map((a) => [when(a.at), a.actorId.slice(0, 8), a.action, (a.targetType || '') + ' ' + (a.targetId || '').slice(0, 8), a.note || (a.meta ? JSON.stringify(a.meta) : '')])),
+      ...(d.nextCursor ? [$('button', { class: 'sec', onclick: () => auditView(source, d.nextCursor) }, 'Más')] : []));
+  } catch (e) { fail(e); }
+}
 async function list(status) {
   app.replaceChildren($('p', { class: 'muted' }, 'Cargando…'));
   try {
     const sel = $('select', { onchange: () => list(sel.value) }, ...[['OPEN', 'Abiertas'], ['ACTIONED', 'Con acción'], ['DISMISSED', 'Descartadas']].map(([v, l]) => { const o = $('option', { value: v }, l); if (v === status) o.selected = true; return o; }));
     const data = await api('/admin/reports?status=' + status + '&limit=50');
-    app.replaceChildren($('div', { class: 'row' }, sel, ...(['ADMIN', 'SUPERADMIN'].includes(me.role) ? [$('button', { class: 'sec', onclick: () => appeals() }, 'Apelaciones')] : [])), ...(data.items.length ? data.items.map((r) =>
+    nav($('div', { class: 'row' }, sel), ...(data.items.length ? data.items.map((r) =>
       $('div', { class: 'card click', onclick: () => detail(r.id, status) },
         $('div', { class: 'row' }, $('b', {}, r.targetType + ' · ' + r.reason), $('span', { class: 'tag' }, r.severity), $('span', { class: 'tag' }, r.openReportsOnTarget + ' abiertas sobre lo mismo'), ...(r.overdue ? [$('span', { class: 'tag err' }, 'plazo vencido')] : [])),
         $('div', { class: 'muted' }, 'Denuncia de @' + r.reporter + ' · ' + when(r.createdAt) + (r.owner ? ' · autor @' + r.owner.username : '')))) : [$('p', { class: 'muted' }, 'No hay denuncias.')]));
-  } catch (e) { app.replaceChildren($('p', { class: 'err' }, e.message)); }
+  } catch (e) { fail(e); }
 }
 async function appeals() {
   app.replaceChildren($('p', { class: 'muted' }, 'Cargando…'));

@@ -1,6 +1,7 @@
 import { CanActivate, ExecutionContext, Injectable, SetMetadata, UnauthorizedException } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import { JwtService } from '@nestjs/jwt';
+import { ForbiddenException } from '@nestjs/common';
 import { Role } from '@prisma/client';
 import { JwtPayload } from './auth.service';
 
@@ -36,7 +37,12 @@ export class RolesGuard implements CanActivate {
     if (!roles?.length) return true;
     const user = ctx.switchToHttp().getRequest().user as JwtPayload | undefined;
     if (!user) return false;
-    return roles.some((r) => RANK[user.role] >= RANK[r]);
+    if (!roles.some((r) => RANK[user.role] >= RANK[r])) return false;
+    // Las rutas del personal exigen el segundo factor (F12.01); `ADMIN_MFA=off` solo para desarrollo y pruebas.
+    if (process.env.ADMIN_MFA !== 'off' && !user.mfa) {
+      throw new ForbiddenException({ code: 'MFA_REQUIRED', message: 'Confirma tu segundo factor para usar el panel' });
+    }
+    return true;
   }
 }
 

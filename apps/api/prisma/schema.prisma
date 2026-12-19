@@ -58,6 +58,9 @@ model User {
   // Suspensión por moderación: además de este registro se pone `deletedAt` para que todo lo oculte.
   suspendedAt      DateTime?
   birthDate        DateTime?  @db.Date // solo para la edad mínima y la protección de menores; nunca se expone
+  mfaSecret        String? // TOTP del personal, cifrado (AES-GCM) con una clave derivada de JWT_SECRET
+  mfaEnabledAt     DateTime?
+  mfaLastStep      Int? // último intervalo de 30 s aceptado: un código no se puede usar dos veces
   suspendedUntil   DateTime? // suspensión temporal: se levanta sola al vencer
   bannedAt         DateTime? // baja permanente
   sanctions        Sanction[] @relation("sanctioned")
@@ -635,4 +638,58 @@ model ModerationAction {
 
   @@index([targetType, targetId])
   @@index([createdAt])
+}
+
+// Registro de acciones del panel administrativo (F12.11). Solo se añade; las de moderación viven en ModerationAction.
+model AuditLog {
+  id         String   @id @default(uuid())
+  actorId    String
+  action     String // p. ej. FLAG_SET, POST_HIDE, ROLE_SET, MFA_ENABLED
+  targetType String?
+  targetId   String?
+  meta       Json?
+  createdAt  DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([actorId, createdAt])
+  @@index([action, createdAt])
+}
+
+// Funcionalidades habilitadas y versión mínima de la app (F12.10). La app las lee en GET /v1/config.
+model FeatureFlag {
+  key         String   @id
+  enabled     Boolean  @default(false)
+  value       String? // parámetro opcional (p. ej. la versión mínima)
+  note        String?
+  updatedAt   DateTime @updatedAt
+  updatedById String?
+}
+
+enum IncidentSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum IncidentStatus {
+  OPEN
+  MONITORING
+  RESOLVED
+}
+
+// Incidencias operativas (F12.12): caídas, degradaciones, problemas de contenido a gran escala…
+model Incident {
+  id          String           @id @default(uuid())
+  title       String
+  description String?
+  severity    IncidentSeverity
+  status      IncidentStatus   @default(OPEN)
+  timeline    Json             @default("[]") // [{ at, by, text }]
+  createdById String
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  resolvedAt  DateTime?
+
+  @@index([status, createdAt])
 }
