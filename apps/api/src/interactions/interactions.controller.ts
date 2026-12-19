@@ -32,6 +32,15 @@ export class InteractionsController {
   @Delete('posts/:id/like') @Throttle({ default: { limit: 60, ttl: 60_000 } })
   unlike(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.unlike(req.user.sub, id); }
 
+  @Post('posts/:id/save') @HttpCode(200) @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  save(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.save(req.user.sub, id); }
+
+  @Delete('posts/:id/save') @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  unsave(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.unsave(req.user.sub, id); }
+
+  @Get('users/me/saved')
+  mySaved(@Req() req: Req_, @Query() q: PageDto) { return this.svc.mySaved(req.user.sub, q.cursor, q.limit); }
+
   @Get('users/me/likes')
   myLikes(@Req() req: Req_, @Query() q: PageDto) { return this.svc.myLikes(req.user.sub, q.cursor, q.limit); }
 

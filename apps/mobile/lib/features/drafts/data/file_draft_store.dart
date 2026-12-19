@@ -61,6 +61,7 @@ class FileDraftStore implements DraftStore {
       category: draft.category,
       audience: draft.audience,
       oneListen: draft.oneListen,
+      replyPolicy: draft.replyPolicy,
     );
     // Se escribe a un temporal y se renombra: un corte a mitad no deja un JSON a medias.
     final tmp = File('${d.path}/${draft.id}.json.tmp');

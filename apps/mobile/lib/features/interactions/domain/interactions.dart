@@ -1,3 +1,5 @@
+import '../../posts/domain/post.dart';
+
 class Reply {
   const Reply({
     required this.id,
@@ -102,6 +104,12 @@ class ReplyPage {
 }
 
 abstract class InteractionsRepository {
+  Future<void> save(String postId);
+  Future<void> unsave(String postId);
+
+  /// Publicaciones guardadas (la última guardada primero).
+  Future<PostPage> saved({String? cursor});
+
   /// Devuelve el total de me gusta que informa el servidor.
   Future<int> like(String postId);
   Future<int> unlike(String postId);

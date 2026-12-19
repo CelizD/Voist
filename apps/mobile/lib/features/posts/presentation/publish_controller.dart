@@ -38,6 +38,7 @@ class PublishRequest {
     this.category,
     this.audience = 'PUBLIC',
     this.oneListen = false,
+    this.replyPolicy = 'EVERYONE',
     this.trim,
   });
 
@@ -47,6 +48,7 @@ class PublishRequest {
   final String? category;
   final String audience;
   final bool oneListen;
+  final String replyPolicy;
   final TrimRange? trim;
 }
 
@@ -83,6 +85,7 @@ class PublishController extends AutoDisposeNotifier<PublishState> {
             category: r.category,
             audience: r.audience,
             listenMode: r.oneListen ? 'ONE_LISTEN' : 'UNLIMITED',
+            replyPolicy: r.replyPolicy,
           );
       state = PublishState(stage: PublishStage.done, assetId: assetId);
     } catch (e) {

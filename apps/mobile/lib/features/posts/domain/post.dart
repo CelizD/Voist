@@ -18,6 +18,10 @@ class Post {
     this.liked = false,
     this.listened = false,
     this.locked = false,
+    this.replyPolicy = 'EVERYONE',
+    this.mentions = const [],
+    this.saved = false,
+    this.canReply = true,
   });
 
   factory Post.fromJson(Map<String, dynamic> j) {
@@ -44,6 +48,11 @@ class Post {
       liked: ((j['viewer'] as Map?)?['liked'] as bool?) ?? false,
       listened: ((j['viewer'] as Map?)?['listened'] as bool?) ?? false,
       locked: ((j['viewer'] as Map?)?['locked'] as bool?) ?? false,
+      saved: ((j['viewer'] as Map?)?['saved'] as bool?) ?? false,
+      // Sin dato (listas de perfil) se asume que sí: el servidor decide al responder.
+      canReply: ((j['viewer'] as Map?)?['canReply'] as bool?) ?? true,
+      replyPolicy: j['replyPolicy'] as String? ?? 'EVERYONE',
+      mentions: ((j['mentions'] as List?) ?? const []).cast<String>(),
     );
   }
 
@@ -66,6 +75,16 @@ class Post {
 
   /// Si la persona le dio me gusta (solo llega con sesión).
   final bool liked;
+
+  /// Quién puede responder (`EVERYONE`, `FOLLOWERS`, `NOBODY`) y si esta persona puede ahora.
+  final String replyPolicy;
+  final bool canReply;
+
+  /// Usernames mencionados con @ en la descripción.
+  final List<String> mentions;
+
+  /// Si la persona la guardó (solo llega con sesión).
+  final bool saved;
 
   /// OneListen que esta persona ya consumió o dejó caducar: se muestra bloqueado.
   final bool locked;
@@ -99,6 +118,12 @@ const audienceLabels = {
   'PRIVATE': 'Solo yo',
 };
 
+const replyPolicyLabels = {
+  'EVERYONE': 'Todos',
+  'FOLLOWERS': 'Solo quienes me siguen',
+  'NOBODY': 'Nadie',
+};
+
 const categories = [
   'reflexiones',
   'historias',
@@ -127,5 +152,6 @@ abstract class PostsRepository {
     String? category,
     required String audience,
     required String listenMode,
+    String replyPolicy = 'EVERYONE',
   });
 }

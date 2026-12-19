@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../../core/providers/providers.dart';
+import '../../posts/domain/post.dart';
 import '../domain/interactions.dart';
 
 final interactionsRepositoryProvider = Provider<InteractionsRepository>(
@@ -21,6 +22,24 @@ class InteractionsRepositoryImpl implements InteractionsRepository {
       throw toApiException(e);
     }
   }
+
+  @override
+  Future<void> save(String postId) =>
+      _guard(() => _dio.post<Object>('/posts/$postId/save'));
+
+  @override
+  Future<void> unsave(String postId) =>
+      _guard(() => _dio.delete<Object>('/posts/$postId/save'));
+
+  @override
+  Future<PostPage> saved({String? cursor}) => _guard(() async {
+        final r = await _dio.get<Map<String, dynamic>>('/users/me/saved',
+            queryParameters: {
+              'limit': 20,
+              if (cursor != null) 'cursor': cursor
+            });
+        return PostPage.fromJson(r.data!);
+      });
 
   @override
   Future<int> like(String postId) => _guard(() async {

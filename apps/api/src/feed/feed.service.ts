@@ -84,8 +84,10 @@ export class FeedService {
   private async annotate(viewerId: string | undefined, rows: Parameters<PostsService['view']>[0][]) {
     if (!viewerId || rows.length === 0) return rows.map((p) => this.posts.view(p));
     const ids = rows.map((r) => r.id);
-    const [liked, sessions, history] = await Promise.all([
+    const [liked, saved, canReply, sessions, history] = await Promise.all([
       this.interactions.likedSet(viewerId, ids),
+      this.interactions.savedSet(viewerId, ids),
+      this.posts.canReplyIds(viewerId, rows),
       this.prisma.listenSession.findMany({ where: { userId: viewerId, postId: { in: ids } }, select: { postId: true, status: true } }),
       this.prisma.playHistory.findMany({ where: { userId: viewerId, postId: { in: ids } }, select: { postId: true, completed: true } }),
     ]);
@@ -95,6 +97,8 @@ export class FeedService {
       ...this.posts.view(p),
       viewer: {
         liked: liked.has(p.id),
+        saved: saved.has(p.id),
+        canReply: canReply.has(p.id),
         listened: done.has(p.id),
         locked: p.listenMode === 'ONE_LISTEN' && ['CONSUMED', 'EXPIRED'].includes(st.get(p.id) ?? ''),
       },

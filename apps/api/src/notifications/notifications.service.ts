@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { NotificationType, Prisma, PushPlatform } from '@prisma/client';
-import { PostsService } from '../posts/posts.service';
+import { postVisibleWhere } from '../posts/visibility';
 import { PrismaService } from '../prisma/prisma.service';
 import { PUSH_SENDER, PushMessage, PushSender } from './push';
 
@@ -17,7 +17,7 @@ export interface NotifyInput {
 }
 
 const dedupeKey = (n: NotifyInput) =>
-  n.type === 'LIKE' ? `LIKE:${n.actorId}:${n.postId}` : n.type === 'REPLY' ? `REPLY:${n.replyId}` : n.type === 'REPLY_LIKE' ? `REPLY_LIKE:${n.actorId}:${n.replyId}` : `${n.type}:${n.actorId}`;
+  n.type === 'LIKE' ? `LIKE:${n.actorId}:${n.postId}` : n.type === 'REPLY' ? `REPLY:${n.replyId}` : n.type === 'REPLY_LIKE' ? `REPLY_LIKE:${n.actorId}:${n.replyId}` : n.type === 'MENTION' ? `MENTION:${n.actorId}:${n.postId}` : `${n.type}:${n.actorId}`;
 
 @Injectable()
 export class NotificationsService {
@@ -89,6 +89,7 @@ export class NotificationsService {
       LIKE: `A ${who} le gustó tu audio`,
       REPLY: `${who} respondió a tu audio`,
       REPLY_LIKE: `A ${who} le gustó tu respuesta`,
+      MENTION: `${who} te mencionó en un audio`,
     };
     return {
       title: 'voist.',
@@ -121,7 +122,7 @@ export class NotificationsService {
         deletedAt: null,
         NOT: { OR: [{ blocksMade: { some: { blockedId: userId } } }, { blockedBy: { some: { blockerId: userId } } }] },
       },
-      OR: [{ postId: null }, { post: PostsService.visibleWhere(userId) }],
+      OR: [{ postId: null }, { post: postVisibleWhere(userId) }],
     };
   }
 

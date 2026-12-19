@@ -23,6 +23,13 @@ export class InteractionsService {
     private readonly notifications: NotificationsService,
   ) {}
 
+  /** Quien no puede responder según la configuración de la autora recibe 403. */
+  private async assertCanReply(userId: string, post: { id: string; authorId: string; replyPolicy: string }) {
+    if (!(await this.posts.canReplyIds(userId, [post])).has(post.id)) {
+      throw new ForbiddenException(post.replyPolicy === 'NOBODY' ? 'La autora no permite respuestas en este audio' : 'Solo quienes siguen a la autora pueden responder');
+    }
+  }
+
   /** Publicación que esta persona puede ver (misma regla única de visibilidad), o 404. */
   private async visiblePost(viewerId: string, postId: string) {
     const post = await this.prisma.post.findFirst({ where: { AND: [{ id: postId }, PostsService.visibleWhere(viewerId)] } });
@@ -75,6 +82,42 @@ export class InteractionsService {
   }
 
   /** Cuáles de estas publicaciones me gustan (para marcar el corazón en listas). */
+  // ───────────────────────── guardados ─────────────────────────
+
+  async save(userId: string, postId: string) {
+    await this.visiblePost(userId, postId);
+    await this.prisma.savedPost.createMany({ data: [{ userId, postId }], skipDuplicates: true });
+    return { saved: true };
+  }
+
+  /** Quitar un guardado no exige ver aún la publicación: siempre se puede limpiar la lista. */
+  async unsave(userId: string, postId: string) {
+    await this.prisma.savedPost.deleteMany({ where: { userId, postId } });
+    return { saved: false };
+  }
+
+  async mySaved(userId: string, cursor?: string, limit?: number) {
+    const take = clampLimit(limit);
+    const rows = await this.prisma.savedPost.findMany({
+      where: { userId, post: PostsService.visibleWhere(userId) },
+      orderBy: [{ createdAt: 'desc' }, { postId: 'desc' }], take: take + 1,
+      include: { post: { include: { author: { select: AUTHOR_SELECT } } } },
+      ...(cursor ? { cursor: { userId_postId: { userId, postId: cursor } }, skip: 1 } : {}),
+    });
+    const items = rows.slice(0, take);
+    const [liked, canReply] = await Promise.all([this.likedSet(userId, items.map((r) => r.postId)), this.posts.canReplyIds(userId, items.map((r) => r.post))]);
+    return {
+      items: items.map((r) => ({ ...this.posts.view(r.post), viewer: { liked: liked.has(r.postId), saved: true, canReply: canReply.has(r.postId) } })),
+      nextCursor: rows.length > take ? items[items.length - 1].postId : null,
+    };
+  }
+
+  async savedSet(userId: string | undefined, postIds: string[]): Promise<Set<string>> {
+    if (!userId || postIds.length === 0) return new Set();
+    const rows = await this.prisma.savedPost.findMany({ where: { userId, postId: { in: postIds } }, select: { postId: true } });
+    return new Set(rows.map((r) => r.postId));
+  }
+
   async likedSet(userId: string | undefined, postIds: string[]): Promise<Set<string>> {
     if (!userId || postIds.length === 0) return new Set();
     const rows = await this.prisma.like.findMany({ where: { userId, postId: { in: postIds } }, select: { postId: true } });
@@ -99,6 +142,7 @@ export class InteractionsService {
   /** Respuesta de voz a una publicación. */
   async createReply(authorId: string, postId: string, assetId: string) {
     const post = await this.visiblePost(authorId, postId);
+    await this.assertCanReply(authorId, post);
     const reply = await this.insertReply(authorId, post.id, assetId, null, 0);
     await this.notifications.notify({ userId: post.authorId, actorId: authorId, type: 'REPLY', postId: post.id, replyId: reply.id });
     return this.replyView(reply, false);
@@ -110,6 +154,8 @@ export class InteractionsService {
    */
   async createThreadReply(authorId: string, replyId: string, assetId: string) {
     const target = await this.visibleReply(authorId, replyId);
+    const parentPost = await this.prisma.post.findUniqueOrThrow({ where: { id: target.postId } });
+    await this.assertCanReply(authorId, parentPost);
     const atLimit = target.depth >= MAX_REPLY_DEPTH;
     const reply = await this.insertReply(
       authorId, target.postId, assetId, atLimit ? target.parentId : target.id, atLimit ? target.depth : target.depth + 1,

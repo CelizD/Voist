@@ -1,4 +1,4 @@
-import { MAX_HASHTAGS, collectHashtags, normalizeTag } from './posts.util';
+import { collectMentions, MAX_HASHTAGS, collectHashtags, normalizeTag } from './posts.util';
 
 describe('hashtags', () => {
   it('normaliza: minúsculas, sin #, y rechaza inválidos', () => {
@@ -15,5 +15,21 @@ describe('hashtags', () => {
     expect(collectHashtags([], 'a#b #ok')).toEqual(['ok']);
     const many = Array.from({ length: 30 }, (_, i) => `t${i}`);
     expect(collectHashtags(many)).toHaveLength(MAX_HASHTAGS);
+  });
+});
+
+describe('collectMentions', () => {
+  it('toma @usuarios válidos, en minúsculas, únicos y con tope', () => {
+    expect(collectMentions('hola @Ana y @ana, (@luis_2) @bo')).toEqual(['ana', 'luis_2']); // @bo: muy corto
+  });
+  it('no confunde correos ni arrobas pegadas a palabras', () => {
+    expect(collectMentions('escríbeme a yo@correo.com o x@@ana @ana@')).toEqual([]);
+  });
+  it('máximo 5', () => {
+    expect(collectMentions('@aaa @bbb @ccc @ddd @eee @fff @ggg')).toHaveLength(5);
+  });
+  it('sin texto, nada', () => {
+    expect(collectMentions(undefined)).toEqual([]);
+    expect(collectMentions(null)).toEqual([]);
   });
 });

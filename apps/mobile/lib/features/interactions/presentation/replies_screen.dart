@@ -195,19 +195,21 @@ class RepliesScreen extends ConsumerWidget {
       appBar: AppBar(
           title: Text(
               'Respuestas a ${post.title?.isNotEmpty == true ? post.title! : '@${post.authorUsername}'}')),
-      floatingActionButton: FloatingActionButton.extended(
-        key: const Key('reply-fab'),
-        icon: const Icon(Icons.mic),
-        label: const Text('Responder'),
-        onPressed: () async {
-          final sent = await showModalBottomSheet<bool>(
-            context: context,
-            isScrollControlled: true,
-            builder: (_) => ReplyComposer(postId: post.id),
-          );
-          if (sent == true) ref.invalidate(repliesProvider(post.id));
-        },
-      ),
+      floatingActionButton: !post.canReply
+          ? null
+          : FloatingActionButton.extended(
+              key: const Key('reply-fab'),
+              icon: const Icon(Icons.mic),
+              label: const Text('Responder'),
+              onPressed: () async {
+                final sent = await showModalBottomSheet<bool>(
+                  context: context,
+                  isScrollControlled: true,
+                  builder: (_) => ReplyComposer(postId: post.id),
+                );
+                if (sent == true) ref.invalidate(repliesProvider(post.id));
+              },
+            ),
       body: replies.when(
         skipLoadingOnReload: true, // refrescar no cierra los hilos desplegados
         loading: () => const Center(child: CircularProgressIndicator()),

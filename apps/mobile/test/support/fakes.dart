@@ -229,6 +229,7 @@ class FakePostsRepository implements PostsRepository {
     String? category,
     required String audience,
     required String listenMode,
+    String replyPolicy = 'EVERYONE',
   }) async {
     if (createError != null) throw createError!;
     created.add({
@@ -238,6 +239,7 @@ class FakePostsRepository implements PostsRepository {
       'category': category,
       'audience': audience,
       'listenMode': listenMode,
+      'replyPolicy': replyPolicy,
     });
     return Post.fromJson(postJson());
   }

@@ -6,6 +6,7 @@ import '../../../core/network/api_client.dart';
 import '../../auth/presentation/auth_controller.dart';
 import '../../chats/data/chats_repository_impl.dart';
 import '../../interactions/presentation/like_button.dart';
+import '../../interactions/presentation/save_button.dart';
 import '../../playback/presentation/post_player.dart';
 import '../../posts/domain/post.dart';
 import '../data/avatar_picker.dart';
@@ -43,6 +44,13 @@ class ProfileScreen extends ConsumerWidget {
               onPressed: () => showReportSheet(
                   context, ReportTarget.user, profile.valueOrNull!.id),
               icon: const Icon(Icons.flag_outlined),
+            ),
+          if (username == null)
+            IconButton(
+              key: const Key('open-saved'),
+              tooltip: 'Guardados',
+              onPressed: () => context.push('/saved'),
+              icon: const Icon(Icons.bookmark_border),
             ),
           if (username == null)
             IconButton(
@@ -558,6 +566,7 @@ class PostTile extends StatelessWidget {
             Row(
               children: [
                 LikeButton(post: post),
+                SaveButton(post: post),
                 TextButton.icon(
                   key: Key('replies-${post.id}'),
                   onPressed: () =>

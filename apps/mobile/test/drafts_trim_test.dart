@@ -314,6 +314,10 @@ void main() {
 
     testWidgets('publicar un audio recortado manda el tramo al servidor',
         (t) async {
+      t.view.physicalSize =
+          const Size(800, 1800); // el formulario ya no cabe en 600 px
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
       final (up, _) = await pumpApp(t, const SizedBox(),
           extra: const PublishArgs(
               path: '/tmp/r.m4a',
@@ -329,6 +333,10 @@ void main() {
     });
 
     testWidgets('sin recorte no se manda ningún tramo', (t) async {
+      t.view.physicalSize =
+          const Size(800, 1800); // el formulario ya no cabe en 600 px
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
       final (up, _) = await pumpApp(t, const SizedBox(),
           extra: const PublishArgs(
               path: '/tmp/r.m4a', duration: Duration(seconds: 12)));
@@ -344,6 +352,10 @@ void main() {
     testWidgets(
         'guardar borrador desde publicar lo deja en la lista con lo escrito',
         (t) async {
+      t.view.physicalSize =
+          const Size(800, 1800); // el formulario ya no cabe en 600 px
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
       final (_, ds) = await pumpApp(t, const SizedBox(),
           extra: const PublishArgs(
               path: '/tmp/r.m4a', duration: Duration(seconds: 12)));
@@ -359,6 +371,10 @@ void main() {
 
     testWidgets('abrir un borrador rellena el formulario; publicar lo borra',
         (t) async {
+      t.view.physicalSize =
+          const Size(800, 1800); // el formulario ya no cabe en 600 px
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
       final ds = MemoryDraftStore();
       await ds.save(draft('d1', '/tmp/a.m4a',
           title: 'Del borrador',

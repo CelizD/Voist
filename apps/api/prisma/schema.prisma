@@ -65,6 +65,7 @@ model User {
   listenSessions     ListenSession[]
   playHistory        PlayHistory[]
   likes              Like[]
+  savedPosts         SavedPost[]
   replies            Reply[]
   notifications      Notification[]      @relation("notifRecipient")
   notificationsMade  Notification[]      @relation("notifActor")
@@ -131,10 +132,13 @@ model Post {
   playCount      Int              @default(0)
   likeCount      Int              @default(0)
   replyCount     Int              @default(0)
+  replyPolicy    ReplyPolicy      @default(EVERYONE)
+  mentions       String[]         @default([]) // usernames mencionados (@) en la descripción, ya validados
   author         User             @relation(fields: [authorId], references: [id], onDelete: Cascade)
   listenSessions ListenSession[]
   playHistory    PlayHistory[]
   likes          Like[]
+  saves          SavedPost[]
   replies        Reply[]
   notifications  Notification[]
   asset          AudioAsset?      @relation(fields: [assetId], references: [id])
@@ -284,6 +288,25 @@ model AuthIdentity {
   @@index([userId])
 }
 
+// Quién puede responder a una publicación (la autora siempre puede).
+enum ReplyPolicy {
+  EVERYONE
+  FOLLOWERS // solo quien la sigue (seguimiento aceptado)
+  NOBODY
+}
+
+// Guardados: privados, uno por persona y publicación.
+model SavedPost {
+  userId    String
+  postId    String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  post      Post     @relation(fields: [postId], references: [id], onDelete: Cascade)
+
+  @@id([userId, postId])
+  @@index([userId, createdAt])
+}
+
 // Me gusta: uno por persona y publicación; likeCount de Post se mantiene en la misma transacción.
 model Like {
   userId    String
@@ -343,6 +366,7 @@ enum NotificationType {
   LIKE
   REPLY
   REPLY_LIKE
+  MENTION
 }
 
 // Aviso dentro de la app. `dedupeKey` evita repetirlo (p. ej. quitar y volver a dar me gusta).

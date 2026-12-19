@@ -680,8 +680,8 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(titles(await discover('fran'))).not.toContain('g-una-vez');
       const f = await following('fran').expect(200);
       const item = f.body.items.find((i: any) => i.title === 'g-una-vez');
-      expect(item.viewer).toEqual({ liked: false, listened: true, locked: true });
-      expect(f.body.items.find((i: any) => i.title === 'g-nuevo').viewer).toEqual({ liked: false, listened: false, locked: false });
+      expect(item.viewer).toEqual({ liked: false, saved: false, canReply: true, listened: true, locked: true });
+      expect(f.body.items.find((i: any) => i.title === 'g-nuevo').viewer).toEqual({ liked: false, saved: false, canReply: true, listened: false, locked: false });
     });
 
     it('cuenta privada: sus publicaciones solo llegan a seguidores aceptados, no a solicitudes pendientes', async () => {
@@ -754,8 +754,8 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       const b = await mkPost('olga', { title: 'ib' });
       const c = await mkPost('olga', { title: 'ic' });
       await like('rosa', a.id); await like('rosa', b.id); await like('rosa', c.id);
-      expect((await api().get(`/v1/posts/${a.id}`).set(auth('rosa')).expect(200)).body.viewer).toEqual({ liked: true });
-      expect((await api().get(`/v1/posts/${a.id}`).set(auth('pablo')).expect(200)).body.viewer).toEqual({ liked: false });
+      expect((await api().get(`/v1/posts/${a.id}`).set(auth('rosa')).expect(200)).body.viewer).toEqual({ liked: true, saved: false, canReply: true });
+      expect((await api().get(`/v1/posts/${a.id}`).set(auth('pablo')).expect(200)).body.viewer).toEqual({ liked: false, saved: false, canReply: true });
       expect((await api().get(`/v1/posts/${a.id}`).expect(200)).body.viewer).toBeUndefined();
       const feed = await api().get('/v1/feed/discover?limit=50').set(auth('rosa')).expect(200);
       expect(feed.body.items.find((i: any) => i.id === a.id).viewer.liked).toBe(true);
@@ -1553,6 +1553,113 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       const r = (await report('berta', 'USER', ids.mod, 'OTHER').expect(200)).body;
       await resolve('boss', r.id, 'SUSPEND_USER').expect(403);
       expect((await db.user.findUniqueOrThrow({ where: { id: ids.mod } })).suspendedAt).toBeNull();
+    });
+  });
+  describe('F08: guardados, permisos para responder y menciones', () => {
+    let n = 0;
+    const mkPost = (authorKey: string, over: Record<string, unknown> = {}) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `f8-${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/f8-${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000], ...over,
+        } as any,
+      });
+    // Cada petición sale de una «IP» distinta (trust proxy) para no gastar el límite de 30/min de la ruta.
+    let ipSeq = 0;
+    const reply = async (as: string, postId: string, status: number) => {
+      const a = await asset(ids[as], { purpose: 'REPLY', durationMs: 3000 });
+      return api().post(`/v1/posts/${postId}/replies`).set(auth(as)).set('X-Forwarded-For', `10.8.0.${++ipSeq}`).send({ assetId: a.id }).expect(status);
+    };
+    const inbox = async (as: string) => (await api().get('/v1/notifications').set(auth(as)).expect(200)).body.items;
+
+    beforeAll(async () => {
+      for (const u of ['kira', 'lalo', 'mara', 'nico']) await seedUser(u);
+      app.getHttpAdapter().getInstance().set('trust proxy', true);
+    });
+
+    it('guardar es privado, idempotente y respeta la visibilidad', async () => {
+      const p = await mkPost('kira');
+      const q = await mkPost('kira');
+      await api().post(`/v1/posts/${p.id}/save`).expect(401);
+      await api().post(`/v1/posts/${p.id}/save`).set(auth('lalo')).expect(200);
+      await api().post(`/v1/posts/${p.id}/save`).set(auth('lalo')).expect(200); // repetir no duplica
+      await api().post(`/v1/posts/${q.id}/save`).set(auth('lalo')).expect(200);
+      expect(await db.savedPost.count({ where: { userId: ids.lalo, postId: p.id } })).toBe(1);
+      const saved = (await api().get('/v1/users/me/saved').set(auth('lalo')).expect(200)).body;
+      expect(saved.items.map((x: any) => x.id)).toEqual([q.id, p.id]); // la última guardada primero
+      expect(saved.items[0].viewer).toMatchObject({ saved: true });
+      expect((await api().get('/v1/users/me/saved').set(auth('mara')).expect(200)).body.items).toEqual([]); // cada quien la suya
+      expect((await api().get(`/v1/posts/${p.id}`).set(auth('lalo')).expect(200)).body.viewer.saved).toBe(true);
+      expect((await api().get(`/v1/posts/${p.id}`).set(auth('mara')).expect(200)).body.viewer.saved).toBe(false);
+      // Paginación por cursor.
+      const page1 = (await api().get('/v1/users/me/saved?limit=1').set(auth('lalo')).expect(200)).body;
+      expect(page1.items).toHaveLength(1);
+      const page2 = (await api().get(`/v1/users/me/saved?limit=1&cursor=${page1.nextCursor}`).set(auth('lalo')).expect(200)).body;
+      expect(page2.items[0].id).toBe(p.id);
+      // Si deja de verse, desaparece de la lista; quitar siempre se puede.
+      await db.post.update({ where: { id: q.id }, data: { deletedAt: new Date() } });
+      expect((await api().get('/v1/users/me/saved').set(auth('lalo')).expect(200)).body.items.map((x: any) => x.id)).toEqual([p.id]);
+      await api().delete(`/v1/posts/${p.id}/save`).set(auth('lalo')).expect(200);
+      await api().delete(`/v1/posts/${p.id}/save`).set(auth('lalo')).expect(200);
+      expect((await api().get('/v1/users/me/saved').set(auth('lalo')).expect(200)).body.items).toEqual([]);
+      // No se puede guardar lo que no se ve.
+      const hidden = await mkPost('kira', { audience: 'FOLLOWERS' });
+      await api().post(`/v1/posts/${hidden.id}/save`).set(auth('mara')).expect(404);
+    });
+
+    it('permisos para responder: todos, solo seguidores o nadie (la autora siempre)', async () => {
+      const all = await mkPost('kira');
+      const fol = await mkPost('kira', { replyPolicy: 'FOLLOWERS' });
+      const none = await mkPost('kira', { replyPolicy: 'NOBODY' });
+      await db.follow.create({ data: { followerId: ids.lalo, followingId: ids.kira, status: 'ACCEPTED' } });
+      await db.follow.create({ data: { followerId: ids.nico, followingId: ids.kira, status: 'PENDING' } }); // pendiente no cuenta
+      await reply('mara', all.id, 201);
+      await reply('lalo', fol.id, 201);
+      expect((await reply('mara', fol.id, 403)).body.message).toMatch(/siguen/);
+      await reply('nico', fol.id, 403);
+      expect((await reply('lalo', none.id, 403)).body.message).toMatch(/no permite/);
+      const own = await reply('kira', none.id, 201);
+      // Tampoco se salta contestando a una respuesta del hilo.
+      await api().post(`/v1/replies/${own.body.id}/replies`).set(auth('lalo')).send({ assetId: (await asset(ids.lalo, { purpose: 'REPLY', durationMs: 3000 })).id }).expect(403);
+      expect(await db.reply.count({ where: { postId: none.id } })).toBe(1);
+      // El cliente sabe de antemano si puede.
+      expect((await api().get(`/v1/posts/${fol.id}`).set(auth('lalo')).expect(200)).body).toMatchObject({ replyPolicy: 'FOLLOWERS', viewer: { canReply: true } });
+      expect((await api().get(`/v1/posts/${fol.id}`).set(auth('mara')).expect(200)).body.viewer.canReply).toBe(false);
+      expect((await api().get(`/v1/posts/${none.id}`).set(auth('kira')).expect(200)).body.viewer.canReply).toBe(true);
+      // La autora lo cambia al editar y rige al momento.
+      await api().patch(`/v1/posts/${none.id}`).set(auth('kira')).send({ replyPolicy: 'EVERYONE' }).expect(200);
+      await reply('mara', none.id, 201);
+      await api().patch(`/v1/posts/${none.id}`).set(auth('mara')).send({ replyPolicy: 'NOBODY' }).expect(404);
+      await api().patch(`/v1/posts/${none.id}`).set(auth('kira')).send({ replyPolicy: 'TODOS' }).expect(400);
+      // Y se elige al publicar.
+      const a = await asset(ids.kira, { purpose: 'POST', durationMs: 4000 });
+      const created = await api().post('/v1/posts').set(auth('kira')).send({ assetId: a.id, replyPolicy: 'NOBODY' }).expect(201);
+      expect(created.body.replyPolicy).toBe('NOBODY');
+    });
+
+    it('menciones: avisa a quien existe y puede ver, una sola vez, y no a uno mismo', async () => {
+      await db.block.create({ data: { blockerId: ids.nico, blockedId: ids.kira } });
+      const a = await asset(ids.kira, { purpose: 'POST', durationMs: 4000 });
+      const created = (await api().post('/v1/posts').set(auth('kira')).send({
+        assetId: a.id, description: 'Con @lalo y @MARA, @kira, @nico y @fantasma_x. correo a@b.com no cuenta',
+      }).expect(201)).body;
+      expect(created.mentions).toEqual(['lalo', 'mara', 'kira', 'nico']); // @fantasma_x no existe; el correo no es mención
+      const lalo = (await inbox('lalo')).filter((x: any) => x.type === 'MENTION');
+      expect(lalo).toHaveLength(1);
+      expect(lalo[0]).toMatchObject({ actor: { username: 'kira' }, postId: created.id });
+      expect((await inbox('mara')).filter((x: any) => x.type === 'MENTION')).toHaveLength(1);
+      expect((await inbox('kira')).filter((x: any) => x.type === 'MENTION')).toHaveLength(0); // ni a sí misma
+      expect((await inbox('nico')).filter((x: any) => x.type === 'MENTION')).toHaveLength(0); // bloqueó a la autora
+      // Editar: solo se avisa de las menciones nuevas.
+      await api().patch(`/v1/posts/${created.id}`).set(auth('kira')).send({ description: 'Con @lalo y ahora también @nico' }).expect(200);
+      expect((await inbox('lalo')).filter((x: any) => x.type === 'MENTION')).toHaveLength(1);
+      await api().patch(`/v1/posts/${created.id}`).set(auth('kira')).send({ description: 'Sin nadie' }).expect(200);
+      expect((await db.post.findUniqueOrThrow({ where: { id: created.id } })).mentions).toEqual([]);
+      // No avisa a quien no puede ver la publicación.
+      const priv = await asset(ids.kira, { purpose: 'POST', durationMs: 4000 });
+      await api().post('/v1/posts').set(auth('kira')).send({ assetId: priv.id, audience: 'FOLLOWERS', description: 'para @mara' }).expect(201);
+      // (la bandeja ya oculta lo que no se ve, así que se mira la tabla: no debe haberse creado ningún aviso nuevo)
+      expect(await db.notification.count({ where: { userId: ids.mara, type: 'MENTION' } })).toBe(1);
     });
   });
 });

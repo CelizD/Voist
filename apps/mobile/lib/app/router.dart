@@ -8,6 +8,7 @@ import '../features/auth/presentation/register_screen.dart';
 import '../features/drafts/presentation/drafts_screen.dart';
 import '../features/feed/presentation/feed_screens.dart';
 import '../features/interactions/presentation/replies_screen.dart';
+import '../features/interactions/presentation/saved_screen.dart';
 import '../features/chats/domain/chats.dart';
 import '../features/chats/presentation/chats_screens.dart';
 import '../features/notifications/presentation/notifications_screen.dart';
@@ -63,6 +64,7 @@ final routerProvider = Provider<GoRouter>((ref) {
             ? RepliesScreen(post: state.extra! as Post)
             : RepliesLoader(postId: state.pathParameters['id']!),
       ),
+      GoRoute(path: '/saved', builder: (_, __) => const SavedScreen()),
       GoRoute(path: '/drafts', builder: (_, __) => const DraftsScreen()),
       GoRoute(
         path: '/voice-bio/:username',

@@ -51,6 +51,7 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
   late String? _category = widget.args.draft?.category;
   late String _audience = widget.args.draft?.audience ?? 'PUBLIC';
   late bool _oneListen = widget.args.draft?.oneListen ?? false;
+  late String _replyPolicy = widget.args.draft?.replyPolicy ?? 'EVERYONE';
   late final String _draftId =
       widget.args.draft?.id ?? 'd${DateTime.now().microsecondsSinceEpoch}';
   bool _savingDraft = false;
@@ -71,6 +72,7 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
             category: _category,
             audience: _audience,
             oneListen: _oneListen,
+            replyPolicy: _replyPolicy,
             trim: widget.args.trim,
           ),
         );
@@ -90,6 +92,7 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
             category: _category,
             audience: _audience,
             oneListen: _oneListen,
+            replyPolicy: _replyPolicy,
           ));
       ref.invalidate(draftsProvider);
       if (mounted) {
@@ -177,6 +180,19 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
             ],
             onChanged:
                 busy ? null : (v) => setState(() => _audience = v ?? 'PUBLIC'),
+          ),
+          DropdownButtonFormField<String>(
+            key: const Key('pub-reply-policy'),
+            initialValue: _replyPolicy,
+            decoration:
+                const InputDecoration(labelText: '¿Quién puede responder?'),
+            items: [
+              for (final e in replyPolicyLabels.entries)
+                DropdownMenuItem<String>(value: e.key, child: Text(e.value)),
+            ],
+            onChanged: busy
+                ? null
+                : (v) => setState(() => _replyPolicy = v ?? 'EVERYONE'),
           ),
           SwitchListTile(
             key: const Key('pub-onelisten'),

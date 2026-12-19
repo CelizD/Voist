@@ -6,6 +6,7 @@ export const CATEGORIES = [
 
 export const MAX_POSTS_PER_DAY = 20; // límite inicial del plan
 export const MAX_HASHTAGS = 10;
+export const MAX_MENTIONS = 5;
 
 const TAG = /^[\p{L}\p{N}_]{1,30}$/u;
 
@@ -23,4 +24,11 @@ export function collectHashtags(explicit: string[] = [], description?: string | 
     if (t) out.add(t);
   }
   return [...out].slice(0, MAX_HASHTAGS);
+}
+
+/** Los @usuarios de la descripción (formato de nombre de usuario de la app), únicos y con tope. */
+export function collectMentions(description?: string | null): string[] {
+  const out = new Set<string>();
+  for (const m of (description ?? '').matchAll(/(?:^|[\s(])@([a-z0-9_]{3,20})(?![a-z0-9_@])/gi)) out.add(m[1].toLowerCase());
+  return [...out].slice(0, MAX_MENTIONS);
 }

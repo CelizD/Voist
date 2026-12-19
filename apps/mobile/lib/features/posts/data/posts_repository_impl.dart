@@ -44,6 +44,7 @@ class PostsRepositoryImpl implements PostsRepository {
     String? category,
     required String audience,
     required String listenMode,
+    String replyPolicy = 'EVERYONE',
   }) async {
     try {
       String? clean(String? s) =>
@@ -55,6 +56,7 @@ class PostsRepositoryImpl implements PostsRepository {
         if (category != null) 'category': category,
         'audience': audience,
         'listenMode': listenMode,
+        'replyPolicy': replyPolicy,
       });
       return Post.fromJson(res.data!);
     } catch (e) {

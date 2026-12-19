@@ -166,6 +166,12 @@ void main() {
     await tester.tap(find.text('Seguidores').last);
     await tester.pumpAndSettle();
 
+    await tester.ensureVisible(find.byKey(const Key('pub-reply-policy')));
+    await tester.tap(find.byKey(const Key('pub-reply-policy')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Solo quienes me siguen').last);
+    await tester.pumpAndSettle();
+
     await tester.ensureVisible(find.byKey(const Key('pub-submit')));
     await tester.pump();
     await tester.tap(find.byKey(const Key('pub-submit')));
@@ -178,12 +184,17 @@ void main() {
       'category': null,
       'audience': 'FOLLOWERS',
       'listenMode': 'ONE_LISTEN',
+      'replyPolicy': 'FOLLOWERS',
     });
     expect(find.text('perfil'), findsOneWidget);
   });
 
   testWidgets('publicar: si falla, muestra el error y permite reintentar',
       (tester) async {
+    tester.view.physicalSize =
+        const Size(800, 1800); // el formulario ya no cabe en 600 px
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     final posts = FakePostsRepository()..createError = Exception('boom');
     await tester.pumpWidget(
       ProviderScope(

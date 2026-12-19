@@ -28,6 +28,7 @@ class Draft {
     this.category,
     this.audience = 'PUBLIC',
     this.oneListen = false,
+    this.replyPolicy = 'EVERYONE',
   });
 
   factory Draft.fromJson(Map<String, dynamic> j, String audioPath) => Draft(
@@ -44,6 +45,7 @@ class Draft {
         category: j['category'] as String?,
         audience: j['audience'] as String? ?? 'PUBLIC',
         oneListen: j['oneListen'] as bool? ?? false,
+        replyPolicy: j['replyPolicy'] as String? ?? 'EVERYONE',
       );
 
   Map<String, dynamic> toJson() => {
@@ -57,6 +59,7 @@ class Draft {
         'category': category,
         'audience': audience,
         'oneListen': oneListen,
+        'replyPolicy': replyPolicy,
       };
 
   final String id;
@@ -69,6 +72,7 @@ class Draft {
   final String? category;
   final String audience;
   final bool oneListen;
+  final String replyPolicy;
 
   /// Duración que tendrá lo publicado.
   Duration get effectiveDuration => trim?.length ?? duration;

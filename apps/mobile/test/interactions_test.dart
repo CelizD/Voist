@@ -45,6 +45,15 @@ class FakeInteractions implements InteractionsRepository {
     return --likes;
   }
 
+  @override
+  Future<void> save(String postId) async {}
+
+  @override
+  Future<void> unsave(String postId) async {}
+
+  @override
+  Future<PostPage> saved({String? cursor}) async => const PostPage([], null);
+
   bool? lastTop;
 
   @override
