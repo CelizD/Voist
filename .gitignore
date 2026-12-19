@@ -10,3 +10,6 @@ build/
 .idea/
 .vscode/
 *.tsbuildinfo
+
+# Volcado local de Redis
+dump.rdb
