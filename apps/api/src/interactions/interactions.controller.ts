@@ -3,12 +3,17 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
-import { IsUUID } from 'class-validator';
+import { IsIn, IsOptional, IsUUID } from 'class-validator';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { PageDto } from '../profiles/dto/profiles.dto';
 import { InteractionsService } from './interactions.service';
 
 type Req_ = { user: { sub: string } };
+
+class RepliesQueryDto extends PageDto {
+  /** `oldest` (por defecto, cronológico) o `top` (más gustadas primero). */
+  @IsOptional() @IsIn(['oldest', 'top']) sort?: 'oldest' | 'top';
+}
 
 class CreateReplyDto {
   @IsUUID() assetId!: string;
@@ -36,9 +41,12 @@ export class InteractionsController {
   }
 
   @Get('posts/:id/replies')
-  replies(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Query() q: PageDto) {
-    return this.svc.listReplies(req.user.sub, id, q.cursor, q.limit);
+  replies(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Query() q: RepliesQueryDto) {
+    return this.svc.listReplies(req.user.sub, id, q.cursor, q.limit, q.sort);
   }
+
+  @Get('replies/:id')
+  replyContext(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.replyContext(req.user.sub, id); }
 
   @Post('replies/:id/replies') @Throttle({ default: { limit: 30, ttl: 60_000 } })
   threadReply(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Body() dto: CreateReplyDto) {

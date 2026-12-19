@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/api_client.dart';
@@ -20,6 +21,10 @@ import '../domain/interactions.dart';
 /// Máximo de una respuesta de voz (el servidor lo vuelve a validar).
 const maxReply = Duration(seconds: 120);
 
+/// Orden de las respuestas de una publicación: `true` = más gustadas primero.
+final repliesTopProvider =
+    StateProvider.autoDispose.family<bool, String>((ref, postId) => false);
+
 final repliesProvider = AsyncNotifierProvider.autoDispose
     .family<RepliesController, ReplyPage, String>(
   RepliesController.new,
@@ -28,15 +33,15 @@ final repliesProvider = AsyncNotifierProvider.autoDispose
 class RepliesController
     extends AutoDisposeFamilyAsyncNotifier<ReplyPage, String> {
   @override
-  Future<ReplyPage> build(String arg) =>
-      ref.watch(interactionsRepositoryProvider).replies(arg);
+  Future<ReplyPage> build(String arg) => ref
+      .watch(interactionsRepositoryProvider)
+      .replies(arg, top: ref.watch(repliesTopProvider(arg)));
 
   Future<void> loadMore() async {
     final cur = state.valueOrNull;
     if (cur == null || cur.nextCursor == null) return;
-    final next = await ref
-        .read(interactionsRepositoryProvider)
-        .replies(arg, cursor: cur.nextCursor);
+    final next = await ref.read(interactionsRepositoryProvider).replies(arg,
+        cursor: cur.nextCursor, top: ref.read(repliesTopProvider(arg)));
     final seen = cur.items.map((r) => r.id).toSet();
     state = AsyncData(ReplyPage(
         [...cur.items, ...next.items.where((r) => !seen.contains(r.id))],
@@ -90,6 +95,91 @@ class RepliesLoader extends ConsumerWidget {
   }
 }
 
+final replyContextProvider = FutureProvider.autoDispose
+    .family<ReplyContext, String>((ref, id) =>
+        ref.watch(interactionsRepositoryProvider).replyContext(id));
+
+/// Una respuesta con su hilo abierto, a la que se llega desde un aviso: muestra a quién contestaba
+/// y permite saltar a la publicación.
+class ThreadScreen extends ConsumerWidget {
+  const ThreadScreen({super.key, required this.replyId});
+
+  final String replyId;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final ctx = ref.watch(replyContextProvider(replyId));
+    final me = ref.watch(authControllerProvider).valueOrNull;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Respuesta')),
+      body: ctx.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (e, _) => Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(
+                e is ApiException && e.status == 404
+                    ? 'Esta respuesta ya no está disponible'
+                    : toApiException(e).message,
+                key: const Key('thread-screen-error')),
+            TextButton(
+                key: const Key('thread-screen-retry'),
+                onPressed: () => ref.invalidate(replyContextProvider(replyId)),
+                child: const Text('Reintentar')),
+          ]),
+        ),
+        data: (c) {
+          bool canDelete(Reply x) =>
+              me != null && (me.id == x.authorId || me.id == c.postAuthorId);
+          return ListView(
+            padding: const EdgeInsets.all(8),
+            children: [
+              TextButton.icon(
+                key: const Key('thread-open-post'),
+                onPressed: () => context.push('/p/${c.postId}/replies'),
+                icon: const Icon(Icons.mic),
+                label: Text(
+                    'Ver todas las respuestas${c.postTitle?.isNotEmpty == true ? ' a «${c.postTitle}»' : ''}'),
+              ),
+              if (c.parent != null) ...[
+                Text('En respuesta a',
+                    style: Theme.of(context).textTheme.labelMedium),
+                ReplyTile(
+                  key: ValueKey('parent-${c.parent!.id}'),
+                  reply: c.parent!,
+                  canDelete: false,
+                  onDelete: () {},
+                ),
+              ],
+              ReplyTile(
+                key: ValueKey(c.reply.id),
+                reply: c.reply,
+                initiallyExpanded: c.reply.replies > 0,
+                canDelete: canDelete(c.reply),
+                canDeleteReply: canDelete,
+                onDelete: () async {
+                  try {
+                    await ref
+                        .read(interactionsRepositoryProvider)
+                        .deleteReply(c.reply.id);
+                    if (context.mounted) context.pop();
+                  } catch (e) {
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context)
+                        ..hideCurrentSnackBar()
+                        ..showSnackBar(
+                            SnackBar(content: Text(toApiException(e).message)));
+                    }
+                  }
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+
 class RepliesScreen extends ConsumerWidget {
   const RepliesScreen({super.key, required this.post});
 
@@ -98,6 +188,7 @@ class RepliesScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final replies = ref.watch(repliesProvider(post.id));
+    final top = ref.watch(repliesTopProvider(post.id));
     return Scaffold(
       appBar: AppBar(
           title: Text(
@@ -139,6 +230,25 @@ class RepliesScreen extends ConsumerWidget {
           return ListView(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 88),
             children: [
+              Row(children: [
+                ChoiceChip(
+                  key: const Key('sort-oldest'),
+                  label: const Text('Cronológico'),
+                  selected: !top,
+                  onSelected: (_) => ref
+                      .read(repliesTopProvider(post.id).notifier)
+                      .state = false,
+                ),
+                const SizedBox(width: 8),
+                ChoiceChip(
+                  key: const Key('sort-top'),
+                  label: const Text('Más gustadas'),
+                  selected: top,
+                  onSelected: (_) => ref
+                      .read(repliesTopProvider(post.id).notifier)
+                      .state = true,
+                ),
+              ]),
               for (final r in page.items)
                 ReplyTile(
                   key: ValueKey(r.id),
@@ -176,7 +286,7 @@ class RepliesScreen extends ConsumerWidget {
 }
 
 /// Una respuesta: autora, me gusta, responder, hilo desplegable y un [VoiceClip] que pide la URL
-/// firmada al tocar. Las del hilo ([isChild]) no muestran otro hilo: contestarlas cuelga de la principal.
+/// firmada al tocar. Los hilos se anidan: cada respuesta puede tener el suyo (el servidor limita la profundidad).
 class ReplyTile extends ConsumerStatefulWidget {
   const ReplyTile({
     super.key,
@@ -185,7 +295,7 @@ class ReplyTile extends ConsumerStatefulWidget {
     required this.onDelete,
     this.canDeleteReply,
     this.onChanged,
-    this.isChild = false,
+    this.initiallyExpanded = false,
   });
 
   final Reply reply;
@@ -197,7 +307,9 @@ class ReplyTile extends ConsumerStatefulWidget {
 
   /// El hilo cambió (nueva respuesta o borrada): la lista principal se refresca.
   final VoidCallback? onChanged;
-  final bool isChild;
+
+  /// Abre el hilo al mostrarse (al llegar desde un aviso).
+  final bool initiallyExpanded;
 
   @override
   ConsumerState<ReplyTile> createState() => _ReplyTileState();
@@ -208,10 +320,11 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
   late int _likes = widget.reply.likes;
   late int _replies = widget.reply.replies;
   bool _busy = false;
-  bool _expanded = false;
+  late bool _expanded = widget.initiallyExpanded;
   bool _loadingThread = false;
   String? _threadError;
   List<Reply> _thread = const [];
+  String? _nextCursor;
 
   Reply get r => widget.reply;
 
@@ -243,17 +356,35 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
     }
   }
 
-  Future<void> _loadThread() async {
+  @override
+  void initState() {
+    super.initState();
+    if (_expanded) _loadThread();
+  }
+
+  /// Primera página del hilo (o recarga); con [more], la siguiente.
+  Future<void> _loadThread({bool more = false}) async {
     setState(() {
       _loadingThread = true;
       _threadError = null;
     });
     try {
-      final page = await ref.read(interactionsRepositoryProvider).thread(r.id);
+      final page = await ref
+          .read(interactionsRepositoryProvider)
+          .thread(r.id, cursor: more ? _nextCursor : null);
       if (mounted) {
         setState(() {
-          _thread = page.items;
-          _replies = page.items.length;
+          if (more) {
+            final seen = _thread.map((x) => x.id).toSet();
+            _thread = [
+              ..._thread,
+              ...page.items.where((x) => !seen.contains(x.id))
+            ];
+          } else {
+            _thread = page.items;
+            _replies = page.items.length;
+          }
+          _nextCursor = page.nextCursor;
         });
       }
     } catch (e) {
@@ -284,14 +415,9 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
       ),
     );
     if (sent != true || !mounted) return;
-    // Una respuesta a una del hilo cuelga de la principal: la principal ya la muestra el padre.
-    if (widget.isChild) {
-      widget.onChanged?.call();
-    } else {
-      setState(() => _expanded = true);
-      await _loadThread();
-      widget.onChanged?.call();
-    }
+    setState(() => _expanded = true);
+    await _loadThread();
+    widget.onChanged?.call();
   }
 
   Future<void> _deleteChild(Reply c) async {
@@ -312,9 +438,10 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
-      margin: widget.isChild
-          ? const EdgeInsets.only(left: 16, top: 4, bottom: 4)
-          : null,
+      // Sangría por nivel, con tope para que el hilo siga cabiendo en pantalla.
+      margin: r.depth == 0
+          ? null
+          : EdgeInsets.only(left: r.depth <= 2 ? 16 : 4, top: 4, bottom: 4),
       child: Padding(
         padding: const EdgeInsets.all(12),
         child: Column(
@@ -355,7 +482,7 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
                 icon: const Icon(Icons.reply, size: 18),
                 label: const Text('Responder'),
               ),
-              if (!widget.isChild && _replies > 0)
+              if (_replies > 0)
                 TextButton(
                   key: Key('reply-thread-${r.id}'),
                   onPressed: _toggleThread,
@@ -387,14 +514,15 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
                 ReplyTile(
                   key: ValueKey(c.id),
                   reply: c,
-                  isChild: true,
                   canDelete: widget.canDeleteReply?.call(c) ?? false,
                   onDelete: () => _deleteChild(c),
-                  onChanged: () async {
-                    await _loadThread();
-                    widget.onChanged?.call();
-                  },
+                  onChanged: widget.onChanged,
                 ),
+              if (_nextCursor != null && !_loadingThread)
+                TextButton(
+                    key: Key('thread-more-${r.id}'),
+                    onPressed: () => _loadThread(more: true),
+                    child: const Text('Ver más respuestas')),
             ],
           ],
         ),

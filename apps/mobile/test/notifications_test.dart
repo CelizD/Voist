@@ -188,6 +188,20 @@ void main() {
       expect(find.byType(AppBar), findsWidgets);
     });
 
+    test(
+        'respuestas y me gusta en respuestas abren la respuesta; el me gusta de la publicación, no',
+        () {
+      AppNotification n(String type, {String? replyId}) =>
+          AppNotification.fromJson({
+            ...notif('1', type, postId: 'p'),
+            'replyId': replyId,
+          });
+      expect(n('REPLY', replyId: 'r').opensReply, isTrue);
+      expect(n('REPLY_LIKE', replyId: 'r').opensReply, isTrue);
+      expect(n('REPLY').opensReply, isFalse);
+      expect(n('LIKE', replyId: 'r').opensReply, isFalse);
+    });
+
     testWidgets('un aviso de me gusta carga la publicación por id', (t) async {
       final posts = FakePostsRepository();
       final n = FakeNotifications()

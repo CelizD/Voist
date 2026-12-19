@@ -304,8 +304,9 @@ model Reply {
   waveform   Json?
   createdAt  DateTime    @default(now())
   deletedAt  DateTime?
-  // Hilos de un solo nivel: las respuestas a una respuesta cuelgan siempre de la principal.
+  // Hilos anidados (hasta MAX_REPLY_DEPTH): cuelga de la respuesta a la que contesta.
   parentId   String?
+  depth      Int         @default(0)
   likeCount  Int         @default(0)
   childCount Int         @default(0)
   post       Post        @relation(fields: [postId], references: [id], onDelete: Cascade)

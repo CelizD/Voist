@@ -1175,21 +1175,76 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       for (const u of ['gala', 'hugo', 'irma', 'jaime']) await seedUser(u);
     });
 
-    it('responder a una respuesta: cuelga de la principal, no sale en la lista principal y cuenta', async () => {
+    it('responder a una respuesta: cuelga de ella, la lista principal no la trae y los contadores suman', async () => {
       const p = await mkPost('gala');
       const r1 = await top('hugo', p.id);
-      expect(r1).toMatchObject({ parentId: null, counts: { likes: 0, replies: 0 }, viewer: { liked: false } });
+      expect(r1).toMatchObject({ parentId: null, depth: 0, counts: { likes: 0, replies: 0 }, viewer: { liked: false } });
       const c1 = (await sub('irma', r1.id)).body;
-      expect(c1.parentId).toBe(r1.id);
-      // Contestar a una del hilo cuelga igualmente de la principal (un solo nivel).
+      expect(c1).toMatchObject({ parentId: r1.id, depth: 1 });
+      // Contestar a una del hilo anida un nivel más.
       const c2 = (await sub('jaime', c1.id)).body;
-      expect(c2.parentId).toBe(r1.id);
+      expect(c2).toMatchObject({ parentId: c1.id, depth: 2 });
       const items = await list('gala', p.id);
       expect(items.map((r: any) => r.id)).toEqual([r1.id]);
-      expect(items[0].counts.replies).toBe(2);
-      expect((await thread('gala', r1.id)).items.map((r: any) => r.id)).toEqual([c1.id, c2.id]);
-      expect((await thread('gala', c2.id)).items.map((r: any) => r.id)).toEqual([c1.id, c2.id]); // desde cualquiera del hilo
-      expect(await postCount(p.id)).toBe(3);
+      expect(items[0].counts.replies).toBe(1); // directas
+      expect((await thread('gala', r1.id)).items.map((r: any) => r.id)).toEqual([c1.id]);
+      const t1 = await thread('gala', c1.id);
+      expect(t1.items.map((r: any) => r.id)).toEqual([c2.id]);
+      expect((await db.reply.findUniqueOrThrow({ where: { id: c1.id } })).childCount).toBe(1);
+      expect(await postCount(p.id)).toBe(3); // la publicación cuenta todas
+    });
+
+    it('al llegar a la profundidad máxima se contesta como hermana, no más abajo', async () => {
+      const p = await mkPost('gala');
+      let cur = await top('hugo', p.id);
+      for (let d = 1; d <= 4; d++) cur = (await sub('irma', cur.id)).body;
+      expect(cur.depth).toBe(4);
+      const parent = cur.parentId;
+      const sibling = (await sub('jaime', cur.id)).body;
+      expect(sibling).toMatchObject({ depth: 4, parentId: parent });
+      expect((await thread('gala', parent)).items.map((r: any) => r.id)).toEqual([cur.id, sibling.id]);
+    });
+
+    it('el hilo se pagina por cursor', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      const ids3 = [];
+      for (const u of ['irma', 'jaime', 'gala']) ids3.push((await sub(u, r1.id)).body.id);
+      const p1 = (await api().get(`/v1/replies/${r1.id}/replies?limit=2`).set(auth('hugo')).expect(200)).body;
+      expect(p1.items.map((r: any) => r.id)).toEqual(ids3.slice(0, 2));
+      const p2 = (await api().get(`/v1/replies/${r1.id}/replies?limit=2&cursor=${p1.nextCursor}`).set(auth('hugo')).expect(200)).body;
+      expect(p2.items.map((r: any) => r.id)).toEqual(ids3.slice(2));
+      expect(p2.nextCursor).toBeNull();
+    });
+
+    it('orden «top»: más gustadas primero, con empate cronológico y paginado; sort inválido → 400', async () => {
+      const p = await mkPost('gala');
+      const a = await top('hugo', p.id);
+      const b = await top('irma', p.id);
+      const c = await top('jaime', p.id);
+      await api().post(`/v1/replies/${c.id}/like`).set(auth('hugo')).expect(200);
+      await api().post(`/v1/replies/${c.id}/like`).set(auth('irma')).expect(200);
+      await api().post(`/v1/replies/${b.id}/like`).set(auth('hugo')).expect(200);
+      const q = async (extra = '') => (await api().get(`/v1/posts/${p.id}/replies?sort=top${extra}`).set(auth('gala')).expect(200)).body;
+      expect((await q()).items.map((r: any) => r.id)).toEqual([c.id, b.id, a.id]);
+      expect((await list('gala', p.id)).map((r: any) => r.id)).toEqual([a.id, b.id, c.id]); // por defecto cronológico
+      const p1 = await q('&limit=2');
+      expect(p1.items.map((r: any) => r.id)).toEqual([c.id, b.id]);
+      expect((await q(`&limit=2&cursor=${p1.nextCursor}`)).items.map((r: any) => r.id)).toEqual([a.id]);
+      await api().get(`/v1/posts/${p.id}/replies?sort=zzz`).set(auth('gala')).expect(400);
+    });
+
+    it('contexto de una respuesta: ella, la que contestaba y la publicación; 404 si no se ve', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      const c1 = (await sub('irma', r1.id)).body;
+      const ctx = (await api().get(`/v1/replies/${c1.id}`).set(auth('jaime')).expect(200)).body;
+      expect(ctx.reply).toMatchObject({ id: c1.id, depth: 1 });
+      expect(ctx.parent).toMatchObject({ id: r1.id });
+      expect(ctx.post).toMatchObject({ id: p.id, title: p.title });
+      expect((await api().get(`/v1/replies/${r1.id}`).set(auth('jaime')).expect(200)).body.parent).toBeNull();
+      await api().get('/v1/replies/00000000-0000-4000-8000-000000000000').set(auth('jaime')).expect(404);
+      await api().get(`/v1/replies/${c1.id}`).expect(401);
     });
 
     it('avisa a quien se contestó y al autor del hilo, una vez cada uno', async () => {
@@ -1252,6 +1307,22 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(await postCount(p.id)).toBe(0);
       expect(await list('gala', p.id)).toEqual([]);
       await api().get(`/v1/replies/${r1.id}/replies`).set(auth('gala')).expect(404);
+    });
+
+    it('borrar una respuesta se lleva todo su subárbol, a cualquier profundidad', async () => {
+      const p = await mkPost('gala');
+      const r1 = await top('hugo', p.id);
+      const c1 = (await sub('irma', r1.id)).body;
+      const c2 = (await sub('jaime', c1.id)).body;
+      await sub('gala', c2.id);
+      const other = (await sub('irma', r1.id)).body;
+      expect(await postCount(p.id)).toBe(5);
+      await api().delete(`/v1/replies/${c1.id}`).set(auth('irma')).expect(204);
+      // c1, c2 y la nieta se van; r1 y su otra hija se quedan.
+      expect(await postCount(p.id)).toBe(2);
+      expect((await db.reply.findUniqueOrThrow({ where: { id: r1.id } })).childCount).toBe(1);
+      expect((await thread('hugo', r1.id)).items.map((r: any) => r.id)).toEqual([other.id]);
+      await api().get(`/v1/replies/${c2.id}/replies`).set(auth('hugo')).expect(404);
     });
 
     it('reproducir una respuesta del hilo sigue pidiendo URL firmada', async () => {

@@ -36,11 +36,13 @@ class InteractionsRepositoryImpl implements InteractionsRepository {
       });
 
   @override
-  Future<ReplyPage> replies(String postId, {String? cursor}) =>
+  Future<ReplyPage> replies(String postId,
+          {String? cursor, bool top = false}) =>
       _guard(() async {
         final r = await _dio.get<Map<String, dynamic>>('/posts/$postId/replies',
             queryParameters: {
               'limit': 20,
+              if (top) 'sort': 'top',
               if (cursor != null) 'cursor': cursor
             });
         return ReplyPage.fromJson(r.data!);
@@ -57,6 +59,12 @@ class InteractionsRepositoryImpl implements InteractionsRepository {
   @override
   Future<void> deleteReply(String replyId) => _guard(() async {
         await _dio.delete<void>('/replies/$replyId');
+      });
+
+  @override
+  Future<ReplyContext> replyContext(String replyId) => _guard(() async {
+        final r = await _dio.get<Map<String, dynamic>>('/replies/$replyId');
+        return ReplyContext.fromJson(r.data!);
       });
 
   @override
@@ -79,7 +87,7 @@ class InteractionsRepositoryImpl implements InteractionsRepository {
         final r = await _dio.get<Map<String, dynamic>>(
             '/replies/$replyId/replies',
             queryParameters: {
-              'limit': 50,
+              'limit': 20,
               if (cursor != null) 'cursor': cursor
             });
         return ReplyPage.fromJson(r.data!);

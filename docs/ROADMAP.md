@@ -149,10 +149,13 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 
 ## Hilos y me gusta en respuestas
 - [x] Me gusta en respuestas: `POST/DELETE /v1/replies/:id/like` (idempotente, contador real, mismas reglas de visibilidad y bloqueo), `counts.likes` y `viewer.liked` en cada respuesta, aviso `REPLY_LIKE` una vez por persona y respuesta
-- [x] Hilos de **un solo nivel**: `POST /v1/replies/:id/replies` y `GET /v1/replies/:id/replies`. Contestar a una respuesta del hilo cuelga de la principal; la lista de la publicación solo trae principales (con `counts.replies`); `post.replyCount` cuenta todas. Borrar una principal se lleva su hilo; borrar una del hilo ajusta contadores. Avisa a quien se contestó y, si es otra persona, al autor de la publicación
+- [x] Hilos **anidados** (hasta profundidad 4, `MAX_REPLY_DEPTH`; más abajo se contesta como hermana): `POST /v1/replies/:id/replies` y `GET /v1/replies/:id/replies` (hijas directas, paginado por cursor). La lista de la publicación solo trae principales (`counts.replies` = directas); `post.replyCount` cuenta todas. Borrar una respuesta se lleva todo su subárbol (consulta recursiva) y ajusta contadores. Migración 0012 (`depth`, con relleno de las existentes) Avisa a quien se contestó y, si es otra persona, al autor de la publicación
 - [x] Cliente: corazón por respuesta (optimista, revierte), «Responder» (misma grabadora), hilo desplegable bajo cada respuesta y borrar en el hilo (autora o autor de la publicación)
 - [x] Pruebas: 6 e2e nuevas (mutación comprobada en el filtro de principales) y 6 de Flutter; migración 0011
-- [ ] Pendiente: anidar más de un nivel; paginación del hilo en el cliente (pide hasta 50); el aviso de respuesta a una respuesta abre la publicación, no el hilo; la lista de respuestas principales no se ordena por me gusta
+- [x] `GET /v1/posts/:id/replies?sort=top|oldest` (más gustadas primero, empate cronológico; por defecto cronológico) con selector en la pantalla de respuestas
+- [x] `GET /v1/replies/:id` (la respuesta, a quién contestaba y la publicación) y pantalla `/replies/:id`: los avisos de respuesta y de me gusta en respuesta abren directamente la respuesta con su hilo desplegado y un botón a la publicación
+- [x] Cliente: hilos recursivos con sangría limitada, «Ver más respuestas» (20 por página)
+- [ ] Pendiente: el hilo de un aviso no hace scroll ni resalta la respuesta concreta dentro de un hilo largo; no hay «contraer todo»
 
 ## F09 Notificaciones
 - [x] Modelo `Notification` (migración 0009) con clave de deduplicación: seguir, solicitud, solicitud aceptada, me gusta (una por persona y publicación) y respuesta; nunca a uno mismo, ni con bloqueos en ningún sentido, ni de personas silenciadas

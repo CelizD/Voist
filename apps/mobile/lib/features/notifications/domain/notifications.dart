@@ -74,6 +74,11 @@ class AppNotification {
     };
   }
 
+  /// Respuestas y me gusta en respuestas llevan directo a la respuesta (con su hilo).
+  bool get opensReply =>
+      (kind == NotificationKind.reply || kind == NotificationKind.replyLike) &&
+      replyId != null;
+
   /// Los de tipo seguidor llevan al perfil; me gusta y respuestas, a la publicación.
   bool get opensPost =>
       (kind == NotificationKind.like ||

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:voist/core/network/api_client.dart';
 import 'package:voist/features/auth/data/auth_repository_impl.dart';
@@ -44,9 +45,27 @@ class FakeInteractions implements InteractionsRepository {
     return --likes;
   }
 
+  bool? lastTop;
+
   @override
-  Future<ReplyPage> replies(String postId, {String? cursor}) async =>
-      ReplyPage(List.of(items), null);
+  Future<ReplyPage> replies(String postId,
+      {String? cursor, bool top = false}) async {
+    calls.add('replies:${top ? 'top' : 'oldest'}');
+    lastTop = top;
+    final list = List.of(items);
+    if (top) list.sort((a, b) => b.likes.compareTo(a.likes));
+    return ReplyPage(list, null);
+  }
+
+  Map<String, ReplyContext> contexts = {};
+
+  @override
+  Future<ReplyContext> replyContext(String replyId) async {
+    calls.add('ctx:$replyId');
+    final c = contexts[replyId];
+    if (c == null) throw const ApiException('no existe', status: 404);
+    return c;
+  }
 
   @override
   Future<Reply> createReply(String postId, String assetId) async {
@@ -84,11 +103,18 @@ class FakeInteractions implements InteractionsRepository {
     return --replyLikes;
   }
 
+  /// Tamaño de página del hilo en las pruebas (0 = todo de una vez).
+  int threadPage = 0;
+
   @override
   Future<ReplyPage> thread(String replyId, {String? cursor}) async {
-    calls.add('thread:$replyId');
+    calls.add('thread:$replyId:${cursor ?? '-'}');
     if (threadError != null) throw threadError!;
-    return ReplyPage(List.of(threads[replyId] ?? const []), null);
+    final all = threads[replyId] ?? const <Reply>[];
+    if (threadPage == 0) return ReplyPage(List.of(all), null);
+    final from = cursor == null ? 0 : int.parse(cursor);
+    final to = (from + threadPage).clamp(0, all.length);
+    return ReplyPage(all.sublist(from, to), to < all.length ? '$to' : null);
   }
 
   @override
@@ -372,7 +398,7 @@ void main() {
       repo.threads = {
         'r1': [reply('c1', 'u8', 'dani'), reply('c2', 'u7', 'eva')]
       };
-      expect(repo.calls, isNot(contains('thread:r1'))); // nada se precarga
+      expect(repo.calls, isNot(contains('thread:r1:-'))); // nada se precarga
       expect(find.text('2 respuestas'), findsOneWidget);
       await t.tap(find.byKey(const Key('reply-thread-r1')));
       await t.pumpAndSettle();
@@ -431,6 +457,143 @@ void main() {
       await t.tap(find.byKey(const Key('reply-delete-c1')));
       await t.pumpAndSettle();
       expect(repo.calls, contains('delete:c1'));
+    });
+
+    testWidgets(
+        'el hilo se pagina: «Ver más respuestas» pide la siguiente página',
+        (t) async {
+      await pumpReplies(t, post(),
+          items: [reply('r1', 'u9', 'cami', replies: 3)]);
+      repo.threadPage = 2;
+      repo.threads = {
+        'r1': [
+          reply('c1', 'u8', 'dani'),
+          reply('c2', 'u7', 'eva'),
+          reply('c3', 'u6', 'fer')
+        ]
+      };
+      await t.tap(find.byKey(const Key('reply-thread-r1')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reply-play-c2')), findsOneWidget);
+      expect(find.byKey(const Key('reply-play-c3')), findsNothing);
+      await t.tap(find.byKey(const Key('thread-more-r1')));
+      await t.pumpAndSettle();
+      expect(repo.calls, contains('thread:r1:2'));
+      expect(find.byKey(const Key('reply-play-c3')), findsOneWidget);
+      expect(find.byKey(const Key('thread-more-r1')), findsNothing);
+    });
+
+    testWidgets('los hilos se anidan: una respuesta del hilo abre el suyo',
+        (t) async {
+      await pumpReplies(t, post(),
+          items: [reply('r1', 'u9', 'cami', replies: 1)]);
+      repo.threads = {
+        'r1': [
+          Reply.fromJson({
+            ...replyJson('c1', 'u8', 'dani', replies: 1),
+            'parentId': 'r1',
+            'depth': 1
+          })
+        ],
+        'c1': [
+          Reply.fromJson(
+              {...replyJson('g1', 'u7', 'eva'), 'parentId': 'c1', 'depth': 2})
+        ],
+      };
+      await t.tap(find.byKey(const Key('reply-thread-r1')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('reply-play-g1')), findsNothing);
+      await t.tap(find.byKey(const Key('reply-thread-c1')));
+      await t.pumpAndSettle();
+      expect(repo.calls, contains('thread:c1:-'));
+      expect(find.byKey(const Key('reply-play-g1')), findsOneWidget);
+    });
+
+    testWidgets('ordenar por más gustadas pide sort=top y reordena', (t) async {
+      await pumpReplies(t, post(), items: [
+        reply('r1', 'u9', 'cami', likes: 1),
+        reply('r2', 'u8', 'dani', likes: 9)
+      ]);
+      expect(repo.lastTop, isFalse);
+      double y(String id) => t.getTopLeft(find.byKey(Key('reply-play-$id'))).dy;
+      expect(y('r1'), lessThan(y('r2')));
+      await t.tap(find.byKey(const Key('sort-top')));
+      await t.pumpAndSettle();
+      expect(repo.lastTop, isTrue);
+      expect(y('r2'), lessThan(y('r1')));
+      await t.tap(find.byKey(const Key('sort-oldest')));
+      await t.pumpAndSettle();
+      expect(repo.lastTop, isFalse);
+    });
+
+    group('ThreadScreen', () {
+      Future<void> pumpThread(WidgetTester t, ReplyContext? ctx) async {
+        repo = FakeInteractions();
+        if (ctx != null) repo.contexts = {ctx.reply.id: ctx};
+        repo.threads = {
+          'c1': [reply('g1', 'u7', 'eva')]
+        };
+        rec = FakeRecorder();
+        upload = StubUpload();
+        final router = GoRouter(routes: [
+          GoRoute(
+              path: '/', builder: (_, __) => const ThreadScreen(replyId: 'c1')),
+          GoRoute(
+              path: '/p/:id/replies',
+              builder: (_, s) => Text('post ${s.pathParameters['id']}',
+                  key: const Key('post-open'))),
+        ]);
+        await t.pumpWidget(ProviderScope(
+          overrides: [
+            authRepositoryProvider
+                .overrideWithValue(FakeAuthRepository(restored: ana)),
+            interactionsRepositoryProvider.overrideWithValue(repo),
+            audioEngineFactoryProvider.overrideWithValue(() => FakeEngine()),
+          ],
+          child: MaterialApp.router(routerConfig: router),
+        ));
+        await t.pumpAndSettle();
+      }
+
+      ReplyContext context0({bool withParent = true}) => ReplyContext(
+            reply: Reply.fromJson({
+              ...replyJson('c1', 'u8', 'dani', replies: 1),
+              'parentId': withParent ? 'r1' : null,
+              'depth': withParent ? 1 : 0
+            }),
+            parent: withParent ? reply('r1', 'u9', 'cami') : null,
+            postId: 'p1',
+            postTitle: 'Mi historia',
+            postAuthorId: 'u1', // yo (ana)
+          );
+
+      testWidgets('muestra a quién contestaba y el hilo ya abierto', (t) async {
+        await pumpThread(t, context0());
+        expect(find.text('En respuesta a'), findsOneWidget);
+        expect(find.byKey(const Key('reply-play-r1')), findsOneWidget);
+        expect(find.byKey(const Key('reply-play-c1')), findsOneWidget);
+        expect(find.byKey(const Key('reply-play-g1')), findsOneWidget);
+        // Soy la autora de la publicación: puedo borrar la respuesta.
+        expect(find.byKey(const Key('reply-delete-c1')), findsOneWidget);
+      });
+
+      testWidgets('sin respuesta previa no hay «En respuesta a»', (t) async {
+        await pumpThread(t, context0(withParent: false));
+        expect(find.text('En respuesta a'), findsNothing);
+      });
+
+      testWidgets('el botón lleva a la publicación', (t) async {
+        await pumpThread(t, context0());
+        await t.tap(find.byKey(const Key('thread-open-post')));
+        await t.pumpAndSettle();
+        expect(find.text('post p1'), findsOneWidget);
+      });
+
+      testWidgets('si la respuesta ya no existe lo dice', (t) async {
+        await pumpThread(t, null);
+        expect(
+            find.text('Esta respuesta ya no está disponible'), findsOneWidget);
+      });
     });
 
     testWidgets('sin permiso de micrófono muestra el aviso', (t) async {

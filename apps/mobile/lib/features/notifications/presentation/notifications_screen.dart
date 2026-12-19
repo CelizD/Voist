@@ -28,7 +28,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
       };
 
   void _open(AppNotification n) {
-    if (n.opensPost) {
+    if (n.opensReply) {
+      context.push('/replies/${n.replyId}'); // directo a la respuesta y su hilo
+    } else if (n.opensPost) {
       context.push('/p/${n.postId}/replies');
     } else {
       context.push('/u/${n.actorUsername}');

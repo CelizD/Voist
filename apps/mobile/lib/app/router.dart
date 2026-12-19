@@ -70,6 +70,11 @@ final routerProvider = Provider<GoRouter>((ref) {
             VoiceBioScreen(username: state.pathParameters['username']!),
       ),
       GoRoute(
+        path: '/replies/:id',
+        builder: (_, state) =>
+            ThreadScreen(replyId: state.pathParameters['id']!),
+      ),
+      GoRoute(
           path: '/notifications',
           builder: (_, __) => const NotificationsScreen()),
       GoRoute(
