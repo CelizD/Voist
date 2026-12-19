@@ -11,6 +11,7 @@ import 'package:voist/features/playback/data/audio_engine.dart';
 import 'package:voist/features/playback/data/audio_handler.dart';
 import 'package:voist/features/playback/data/playback_repository_impl.dart';
 import 'package:voist/features/playback/domain/playback.dart';
+import 'package:voist/features/playback/presentation/play_queue.dart';
 import 'package:voist/features/playback/presentation/player_controller.dart';
 import 'package:voist/features/playback/presentation/post_player.dart';
 import 'package:voist/features/posts/domain/post.dart';
@@ -29,11 +30,6 @@ class FakeEngine implements AudioEngine {
   final err = StreamController<Object>.broadcast();
   bool disposed = false;
   AudioMeta? lastMeta;
-  final rem = StreamController<RemoteCommand>.broadcast();
-
-  @override
-  Stream<RemoteCommand> get remote => rem.stream;
-
   @override
   Future<void> load(String url, {AudioMeta? meta}) async {
     loaded.add(url);
@@ -111,12 +107,19 @@ Post post({bool one = true}) {
 
 Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 5));
 
+/// Órdenes del sistema simuladas (notificación, bloqueo, auriculares).
+late StreamController<RemoteCommand> bus;
+
 ProviderContainer make(FakePlayback repo, FakeEngine engine) {
+  bus = StreamController<RemoteCommand>.broadcast();
+  addTearDown(bus.close);
   final c = ProviderContainer(overrides: [
+    remoteCommandsProvider.overrideWithValue(bus.stream),
     playbackRepositoryProvider.overrideWithValue(repo),
     audioEngineFactoryProvider.overrideWithValue(() => engine),
   ]);
   addTearDown(c.dispose);
+  c.read(remoteRouterProvider);
   return c;
 }
 
@@ -221,21 +224,22 @@ void main() {
       final p = post(one: false);
       final c = make(repo, eng);
       final sub = c.listen(playerControllerProvider(p), (_, __) {});
+      c.read(playQueueProvider.notifier).set([p], p);
       await c.read(playerControllerProvider(p).notifier).toggle();
 
       eng.pos.add(const Duration(seconds: 30));
       await settle();
-      eng.rem.add(RemoteCommand.forward);
+      bus.add(RemoteCommand.forward);
       await settle();
       expect(eng.lastSeek, const Duration(seconds: 40));
-      eng.rem.add(RemoteCommand.rewind);
+      bus.add(RemoteCommand.rewind);
       await settle();
       expect(eng.lastSeek, const Duration(seconds: 30));
 
-      eng.rem.add(RemoteCommand.pause);
+      bus.add(RemoteCommand.pause);
       await settle();
       expect(sub.read().status, PlayerStatus.paused);
-      eng.rem.add(RemoteCommand.play);
+      bus.add(RemoteCommand.play);
       await settle();
       expect(sub.read().status, PlayerStatus.playing);
     });
@@ -248,18 +252,19 @@ void main() {
       final p = post();
       final c = make(repo, eng);
       final sub = c.listen(playerControllerProvider(p), (_, __) {});
+      c.read(playQueueProvider.notifier).set([p], p);
       await c.read(playerControllerProvider(p).notifier).toggle();
 
-      eng.rem.add(RemoteCommand.pause);
+      bus.add(RemoteCommand.pause);
       await settle();
       expect(sub.read().status, PlayerStatus.paused);
       expect(repo.calls, contains('pause'));
 
-      eng.rem.add(RemoteCommand.forward); // no hay saltos en OneListen
+      bus.add(RemoteCommand.forward); // no hay saltos en OneListen
       await settle();
       expect(eng.lastSeek, isNull);
 
-      eng.rem.add(RemoteCommand.play);
+      bus.add(RemoteCommand.play);
       await settle();
       expect(sub.read().status, PlayerStatus.playing);
       expect(repo.calls.where((x) => x == 'play').length, 2);

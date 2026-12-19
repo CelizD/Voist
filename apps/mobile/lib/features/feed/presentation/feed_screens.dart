@@ -2,22 +2,48 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../playback/data/announcer.dart';
 import '../../posts/domain/post.dart';
 import '../../profile/presentation/profile_screen.dart' show PostTile;
 import '../data/feed_repository.dart';
 import 'feed_controller.dart';
 
 /// Inicio: "Siguiendo" y "Para ti".
-class HomeScreen extends StatelessWidget {
+class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
+    final handsFree = ref.watch(handsFreeProvider);
     return DefaultTabController(
       length: 2,
       child: Scaffold(
         appBar: AppBar(
           title: const Text('voist.'),
+          actions: [
+            IconButton(
+              key: const Key('hands-free-toggle'),
+              tooltip: handsFree
+                  ? 'Desactivar manos libres'
+                  : 'Activar manos libres',
+              isSelected: handsFree,
+              icon: const Icon(Icons.headset_mic_outlined),
+              selectedIcon: const Icon(Icons.headset_mic),
+              onPressed: () {
+                ref.read(handsFreeProvider.notifier).state = !handsFree;
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                    content: Text(handsFree
+                        ? 'Manos libres desactivado'
+                        : 'Manos libres: seguirá la lista solo y dirá cada audio')));
+              },
+            ),
+            IconButton(
+              key: const Key('open-history'),
+              tooltip: 'Historial',
+              icon: const Icon(Icons.history),
+              onPressed: () => context.push('/history'),
+            ),
+          ],
           bottom: const TabBar(
               tabs: [Tab(text: 'Siguiendo'), Tab(text: 'Para ti')]),
         ),

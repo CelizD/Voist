@@ -8,6 +8,7 @@ import '../data/audio_engine.dart';
 import '../data/audio_handler.dart';
 import '../data/playback_repository_impl.dart';
 import '../domain/playback.dart';
+import '../data/announcer.dart';
 import 'play_queue.dart';
 
 enum PlayerStatus { idle, loading, playing, paused, finished, locked, error }
@@ -81,8 +82,7 @@ class PlayerController extends StateNotifier<PlayerState> {
       ..add(e.position.listen(_onPosition))
       ..add(e.completed.listen((_) => _onCompleted()))
       ..add(e.interrupted.listen((_) => pause()))
-      ..add(e.errors.listen((_) => _onEngineError()))
-      ..add(e.remote.listen(onRemote));
+      ..add(e.errors.listen((_) => _onEngineError()));
     return e;
   }
 
@@ -113,6 +113,7 @@ class PlayerController extends StateNotifier<PlayerState> {
     switch (c) {
       case RemoteCommand.play:
         if (state.status == PlayerStatus.paused ||
+            state.status == PlayerStatus.idle ||
             state.status == PlayerStatus.error) {
           await toggle();
         }
@@ -150,11 +151,13 @@ class PlayerController extends StateNotifier<PlayerState> {
 
   /// Empieza desde el principio (cola anterior/siguiente). Un OneListen en pausa pide de
   /// nuevo permiso y continúa su sesión; uno ya consumido queda bloqueado.
-  Future<void> playFresh() async {
-    if (_busy) return;
+  /// [autoplay]: lo inicia la cola sola, sin que la persona lo pidiera; un OneListen entonces
+  /// espera confirmación (queda en `idle` con un aviso). Devuelve el estado resultante.
+  Future<PlayerStatus> playFresh({bool autoplay = false}) async {
+    if (_busy) return state.status;
     switch (state.status) {
       case PlayerStatus.playing || PlayerStatus.loading || PlayerStatus.locked:
-        return;
+        return state.status;
       case PlayerStatus.idle ||
             PlayerStatus.paused ||
             PlayerStatus.error ||
@@ -162,11 +165,12 @@ class PlayerController extends StateNotifier<PlayerState> {
         _grant = null;
         state =
             state.copyWith(status: PlayerStatus.idle, position: Duration.zero);
-        await _start();
+        await _start(autoplay: autoplay);
+        return state.status;
     }
   }
 
-  Future<void> _start() async {
+  Future<void> _start({bool autoplay = false}) async {
     _busy = true;
     final resumingLocal = state.status == PlayerStatus.paused &&
         _grant != null &&
@@ -178,7 +182,7 @@ class PlayerController extends StateNotifier<PlayerState> {
         await _engine.play();
       } else {
         // Para OneListen siempre se pide permiso de nuevo: devuelve la misma sesión con credencial fresca.
-        final grant = await _repo.play(_post.id);
+        final grant = await _repo.play(_post.id, autoplay: autoplay);
         _grant = grant;
         _base = Duration(milliseconds: grant.positionMs);
         await _engine.load(grant.url, meta: _meta);
@@ -200,6 +204,11 @@ class PlayerController extends StateNotifier<PlayerState> {
       case PlaybackCodes.consumed || PlaybackCodes.expired:
         state = state.copyWith(
             status: PlayerStatus.locked, message: 'Ya escuchaste este audio');
+      case PlaybackCodes.confirmationRequired:
+        // Un OneListen no empieza solo: queda listo a la espera de que la persona lo pida.
+        state = state.copyWith(
+            status: PlayerStatus.idle,
+            message: 'Es de una sola escucha: toca para escucharlo');
       case PlaybackCodes.otherDevice:
         state = state.copyWith(
             status: PlayerStatus.error,
@@ -315,22 +324,86 @@ class PlayerController extends StateNotifier<PlayerState> {
 
 final activePostProvider = StateProvider<String?>((ref) => null);
 
+/// Mueve la reproducción por la cola. Vive a nivel de la app (no del reproductor de una
+/// publicación) porque el reproductor que lo pide se libera al terminar.
+class QueueNavigator {
+  QueueNavigator(this._ref);
+
+  final Ref _ref;
+  bool _busy = false;
+
+  /// Pasa de [from] a la publicación anterior (-1) o siguiente (1). [auto]: la cola avanza
+  /// sola al terminar un audio. Se saltan las bloqueadas y las que fallan. En manos libres
+  /// se pausa el audio actual y se dice el siguiente antes de reproducirlo.
+  Future<void> go(Post from, int direction, {bool auto = false}) async {
+    if (_busy) return;
+    final queue = _ref.read(playQueueProvider);
+    if (queue.current?.id != from.id) return;
+    final handsFree = _ref.read(handsFreeProvider);
+    final voice = _ref.read(announcerProvider);
+    final candidates = queue.candidates(direction);
+    _busy = true;
+    try {
+      if (candidates.isEmpty) {
+        if (auto && handsFree) await voice.speak('Fin de la lista');
+        return;
+      }
+      for (final target in candidates) {
+        if (handsFree) {
+          await _ref.read(playerControllerProvider(from).notifier).pause();
+          await voice.speak(_announcement(target));
+          // Si mientras hablaba la persona eligió otra cosa, se respeta.
+          if (_ref.read(playQueueProvider).current?.id != from.id) return;
+        }
+        final status = await _ref
+            .read(playerControllerProvider(target).notifier)
+            .playFresh(autoplay: auto);
+        if (status == PlayerStatus.idle) {
+          // Quedó esperando confirmación (OneListen lanzado sin pedirlo).
+          if (handsFree) {
+            await voice.speak(
+                'Es de una sola escucha. Pulsa reproducir para escucharlo.');
+          }
+          return;
+        }
+        if (status != PlayerStatus.locked && status != PlayerStatus.error) {
+          return;
+        }
+      }
+    } finally {
+      _busy = false;
+    }
+  }
+
+  String _announcement(Post p) {
+    final title = (p.title?.isNotEmpty ?? false) ? p.title! : 'sin título';
+    return 'De ${p.authorLabel}: $title';
+  }
+}
+
+/// Órdenes del sistema (notificación, pantalla de bloqueo, auriculares).
+final remoteCommandsProvider = Provider<Stream<RemoteCommand>>(
+    (ref) => ref.watch(audioHandlerProvider).remote);
+
+/// Lleva las órdenes del sistema a la publicación de la cola que está activa. Se enruta aquí
+/// y no por el motor de audio: así siguen funcionando aunque el reproductor del audio que
+/// acaba de terminar ya se haya liberado (p. ej. confirmar un OneListen con el auricular).
+final remoteRouterProvider = Provider<void>((ref) {
+  final sub = ref.watch(remoteCommandsProvider).listen((c) {
+    final current = ref.read(playQueueProvider).current;
+    if (current == null) return;
+    ref.read(playerControllerProvider(current).notifier).onRemote(c);
+  });
+  ref.onDispose(sub.cancel);
+});
+
+final queueNavigatorProvider =
+    Provider<QueueNavigator>((ref) => QueueNavigator(ref));
+
 final AutoDisposeStateNotifierProviderFamily<PlayerController, PlayerState,
         Post> playerControllerProvider =
     StateNotifierProvider.autoDispose
         .family<PlayerController, PlayerState, Post>((ref, post) {
-  // Pasa a la publicación anterior (-1) o siguiente (1) de la cola, saltando las que
-  // estén bloqueadas o fallen.
-  Future<void> advance(int direction) async {
-    final q = ref.read(playQueueProvider);
-    if (q.current?.id != post.id) return;
-    for (final target in q.candidates(direction)) {
-      await ref.read(playerControllerProvider(target).notifier).playFresh();
-      final st = ref.read(playerControllerProvider(target)).status;
-      if (st != PlayerStatus.locked && st != PlayerStatus.error) return;
-    }
-  }
-
   final ctrl = PlayerController(
     post,
     ref.watch(playbackRepositoryProvider),
@@ -345,8 +418,10 @@ final AutoDisposeStateNotifierProviderFamily<PlayerController, PlayerState,
       if (q.current?.id != post.id) return (previous: false, next: false);
       return (previous: q.hasPrevious, next: q.hasNext);
     },
-    onNavigate: advance,
-    onCompleted: () => advance(1),
+    // Se toma el navegador al momento (el reproductor puede liberarse antes de que acabe).
+    onNavigate: (direction) =>
+        ref.read(queueNavigatorProvider).go(post, direction),
+    onCompleted: () => ref.read(queueNavigatorProvider).go(post, 1, auto: true),
   );
   // Una sola publicación suena a la vez: al empezar otra, esta se pausa.
   ref.listen<String?>(activePostProvider, (_, id) {

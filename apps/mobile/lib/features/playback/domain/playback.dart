@@ -51,4 +51,5 @@ abstract class PlaybackCodes {
   static const otherDevice = 'ACTIVE_ON_OTHER_DEVICE';
   static const notStreamable = 'NOT_STREAMABLE';
   static const notFinished = 'NOT_FINISHED';
+  static const confirmationRequired = 'CONFIRMATION_REQUIRED';
 }

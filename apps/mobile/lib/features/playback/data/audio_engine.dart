@@ -25,9 +25,6 @@ abstract class AudioEngine {
 
   /// Errores de reproducción (p. ej. corte de red).
   Stream<Object> get errors;
-
-  /// Órdenes del sistema (notificación, pantalla de bloqueo, auriculares).
-  Stream<RemoteCommand> get remote;
   Future<void> dispose();
 }
 
@@ -41,16 +38,12 @@ class BackgroundAudioEngine implements AudioEngine {
       }))
       ..add(_h.interrupted.listen((_) {
         if (_mine) _interrupted.add(null);
-      }))
-      ..add(_h.remote.listen((c) {
-        if (_mine) _remote.add(c);
       }));
   }
 
   final VoistAudioHandler _h;
   final _interrupted = StreamController<void>.broadcast();
   final _errors = StreamController<Object>.broadcast();
-  final _remote = StreamController<RemoteCommand>.broadcast();
   final _subs = <StreamSubscription<Object?>>[];
 
   bool get _mine => _h.owner == this;
@@ -92,9 +85,6 @@ class BackgroundAudioEngine implements AudioEngine {
   Stream<Object> get errors => _errors.stream;
 
   @override
-  Stream<RemoteCommand> get remote => _remote.stream;
-
-  @override
   Future<void> dispose() async {
     for (final s in _subs) {
       await s.cancel();
@@ -102,7 +92,6 @@ class BackgroundAudioEngine implements AudioEngine {
     await _h.release(this);
     await _interrupted.close();
     await _errors.close();
-    await _remote.close();
   }
 }
 

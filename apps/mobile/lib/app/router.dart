@@ -8,6 +8,7 @@ import '../features/auth/presentation/register_screen.dart';
 import '../features/drafts/presentation/drafts_screen.dart';
 import '../features/feed/presentation/feed_screens.dart';
 import '../features/interactions/presentation/replies_screen.dart';
+import '../features/playback/presentation/history_screen.dart';
 import '../features/posts/domain/post.dart';
 import '../features/posts/presentation/publish_screen.dart';
 import '../features/profile/presentation/profile_screen.dart';
@@ -57,6 +58,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         builder: (_, state) => RepliesScreen(post: state.extra! as Post),
       ),
       GoRoute(path: '/drafts', builder: (_, __) => const DraftsScreen()),
+      GoRoute(path: '/history', builder: (_, __) => const HistoryScreen()),
       GoRoute(
         path: '/publish',
         builder: (_, state) => PublishScreen(args: state.extra! as PublishArgs),

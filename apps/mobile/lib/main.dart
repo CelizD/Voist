@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app/app.dart';
 import 'features/playback/data/audio_engine.dart';
 import 'features/playback/data/audio_handler.dart';
+import 'features/playback/presentation/player_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -20,8 +21,11 @@ Future<void> main() async {
       rewindInterval: Duration(seconds: skipStep),
     ),
   );
-  runApp(ProviderScope(
+  final container = ProviderContainer(
     overrides: [audioHandlerProvider.overrideWithValue(handler)],
-    child: const VoistApp(),
-  ));
+  );
+  container.read(
+      remoteRouterProvider); // órdenes de la notificación y los auriculares
+  runApp(
+      UncontrolledProviderScope(container: container, child: const VoistApp()));
 }

@@ -104,6 +104,15 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Anterior/siguiente empiezan desde el principio; un OneListen en pausa continúa su sesión (vuelve a pedir permiso al servidor). Cambiar de audio pausa el actual (y avisa al servidor si era OneListen).
 - [ ] Pendiente: la cola no pide más páginas al llegar al final de lo cargado; no hay cola editable ni «reproducir a continuación»; sin probar en dispositivo.
 
+## Manos libres e historial (cliente)
+
+- [x] Manos libres (icono de auricular en Inicio): sigue la cola solo y, antes de cada audio, dice «De <autor>: <título>» con la voz del sistema (`flutter_tts`); al llegar al final dice «Fin de la lista». Anterior/siguiente pausan lo que suena antes de hablar.
+- [x] Un OneListen **nunca** empieza solo: la cola lo lanza con `autoplay` y el servidor exige confirmación (`CONFIRMATION_REQUIRED`); queda a la espera con aviso (en manos libres, hablado) y empieza al pulsar reproducir (pantalla, notificación o auricular). Esto también corrige el avance automático de la cola, que antes pedía el permiso sin `autoplay`.
+- [x] Las órdenes del sistema se enrutan a la publicación activa de la cola (no al motor de audio), así funcionan aunque el reproductor del audio terminado ya se liberó.
+- [x] `QueueNavigator` vive a nivel de app: el reproductor que pide avanzar se libera al terminar y ya no se usa su `ref` después.
+- [x] Historial (`/history`, icono en Inicio): `GET /playback/history`, estado (completo / dónde te quedaste / OneListen ya escuchado), «hace 3 h», veces; se puede volver a oír (los OneListen consumidos salen bloqueados) y la lista funciona como cola.
+- [ ] Pendiente: manos libres no tiene comandos de voz (solo avisos hablados) ni se guarda entre sesiones; el historial no pagina (últimos 50) ni permite borrar; sin probar en dispositivo (voz, idioma instalado, foco de audio entre aviso y audio). El servicio de TTS en `<queries>` de Android no está verificado en un build.
+
 ## F08 Me gusta y respuestas de voz
 - [x] `POST/DELETE /v1/posts/:id/like`: idempotente y seguro con dobles toques simultáneos (20 likes en paralelo cuentan 1); el contador solo cambia cuando el like se crea o se quita de verdad; solo sobre lo que se puede ver (privado, bloqueos y borrados → 404)
 - [x] `GET /v1/users/me/likes` (paginado, solo lo aún visible) y `viewer.liked` en el detalle y en los feeds
