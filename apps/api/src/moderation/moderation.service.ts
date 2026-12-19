@@ -60,16 +60,37 @@ export class ModerationService {
       const u = await this.prisma.user.findUnique({ where: { id: r.targetId }, select: { ...USER_SELECT, bio: true } });
       if (u) target = { type: 'USER', id: u.id, exists: true, removed: !!u.deletedAt, username: u.username, bio: u.bio };
     }
-    const previewUrl = audioKey ? await this.storage.presignGet(audioKey, PREVIEW_TTL_S) : null;
+    // Los mensajes privados no se oyen sin más: hay que pedir acceso con una justificación (queda auditado).
+    const isPrivate = r.targetType === 'MESSAGE';
+    const previewUrl = audioKey && !isPrivate ? await this.storage.presignGet(audioKey, PREVIEW_TTL_S) : null;
     const others = await this.prisma.report.findMany({
       where: { targetType: r.targetType, targetId: r.targetId, NOT: { id: r.id } }, orderBy: { createdAt: 'asc' }, take: 50,
       select: { id: true, reason: true, details: true, status: true, createdAt: true, reporter: { select: { username: true } } },
     });
     return {
       report: { id: r.id, status: r.status, reason: r.reason, details: r.details, createdAt: r.createdAt, resolvedAt: r.resolvedAt, resolution: r.resolution, reporter: r.reporter.username },
-      owner, target, previewUrl, previewExpiresInSeconds: audioKey ? PREVIEW_TTL_S : null,
+      owner, target, previewUrl, previewExpiresInSeconds: previewUrl ? PREVIEW_TTL_S : null,
+      privateAudio: isPrivate && !!audioKey, // hay audio, pero solo con `POST /reports/:id/access`
       others: others.map((o) => ({ ...o, reporter: o.reporter.username })),
     };
+  }
+
+  /**
+   * Acceso justificado al audio de un mensaje privado denunciado (Plan Maestro, pág. 38: autorizado, justificado
+   * y auditado). Cada petición deja una fila en `ModerationAction`, y solo sirve mientras la denuncia siga abierta.
+   */
+  async accessPrivate(moderator: { id: string }, reportId: string, justification: string) {
+    const r = await this.prisma.report.findUnique({ where: { id: reportId } });
+    if (!r) throw new NotFoundException('Denuncia no encontrada');
+    if (r.targetType !== 'MESSAGE') throw new BadRequestException('Solo los mensajes privados piden justificación para oírse');
+    if (r.status !== 'OPEN') throw new ConflictException('Esta denuncia ya está resuelta');
+    const m = await this.prisma.message.findUnique({ where: { id: r.targetId } });
+    if (!m || m.deletedAt) throw new NotFoundException('El mensaje ya no existe');
+    // Primero se registra y luego se entrega: si el registro falla, no hay audio.
+    await this.prisma.moderationAction.create({
+      data: { moderatorId: moderator.id, reportId, targetType: 'MESSAGE', targetId: m.id, action: ModerationActionType.ACCESS_PRIVATE_CONTENT, note: justification.trim() },
+    });
+    return { previewUrl: await this.storage.presignGet(m.audioKey, PREVIEW_TTL_S), previewExpiresInSeconds: PREVIEW_TTL_S };
   }
 
   async resolve(moderator: { id: string; role: Role }, reportId: string, action: ResolveAction, note?: string) {

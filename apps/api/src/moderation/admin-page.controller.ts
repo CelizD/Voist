@@ -83,7 +83,15 @@ async function detail(id, back) {
     app.replaceChildren(
       $('button', { class: 'sec', onclick: () => list(back) }, '← Volver'),
       $('div', { class: 'card' }, ...lines.map(([k, v]) => $('div', {}, $('b', {}, k + ': '), String(v))),
-        ...(d.previewUrl ? [$('audio', { controls: '', src: d.previewUrl })] : [])),
+        ...(d.previewUrl ? [$('audio', { controls: '', src: d.previewUrl })] : []),
+        ...(d.privateAudio && r.status === 'OPEN' ? [$('div', { class: 'muted' }, 'Es un mensaje privado: oírlo exige una justificación y queda registrado a tu nombre.'),
+          $('button', { class: 'sec', onclick: async (ev) => {
+            const why = prompt('Justifica por qué necesitas oír este mensaje (mín. 15 caracteres):');
+            if (!why) return;
+            ev.target.disabled = true;
+            try { const a = await api('/admin/reports/' + id + '/access', { method: 'POST', body: { justification: why } }); ev.target.replaceWith($('audio', { controls: '', src: a.previewUrl })); }
+            catch (e) { msg.className = 'err'; msg.textContent = e.message; ev.target.disabled = false; }
+          } }, 'Oír el mensaje (queda auditado)')] : [])),
       ...(d.others.length ? [$('h3', {}, 'Otras denuncias de lo mismo'), ...d.others.map((o) => $('div', { class: 'card' }, $('b', {}, o.reason), ' · @' + o.reporter + ' · ' + o.status + ' · ' + when(o.createdAt) + (o.details ? ' — ' + o.details : '')))] : []),
       ...(r.status === 'OPEN' ? [note, $('div', { class: 'row' }, act('DISMISS', 'Descartar', 'sec'), ...(t.type !== 'USER' ? [act('REMOVE_CONTENT', 'Retirar contenido', 'bad')] : []), ...(isAdmin ? [act('SUSPEND_USER', 'Suspender cuenta', 'bad')] : [])), msg]
         : [$('p', { class: 'muted' }, 'Resuelta: ' + r.resolution + ' · ' + (r.resolvedAt ? when(r.resolvedAt) : ''))]),

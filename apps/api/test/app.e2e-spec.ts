@@ -1482,6 +1482,33 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect((await api().get(`/v1/conversations/${conv.id}/messages`).set(auth('abel')).expect(200)).body.items).toEqual([]);
     });
 
+    it('oír un mensaje privado exige justificación y queda auditado', async () => {
+      const conv = (await api().post('/v1/conversations').set(auth('berta')).send({ username: 'abel' }).expect(200)).body;
+      const ma = await asset(ids.berta, { purpose: 'MESSAGE', durationMs: 2000 });
+      const msg = (await api().post(`/v1/conversations/${conv.id}/messages`).set(auth('berta')).send({ assetId: ma.id }).expect(201)).body;
+      const r = (await report('abel', 'MESSAGE', msg.id, 'HARASSMENT').expect(200)).body;
+      const d = (await api().get(`/v1/admin/reports/${r.id}`).set(auth('mod')).expect(200)).body;
+      expect(d.previewUrl).toBeNull(); // el detalle no entrega el audio privado
+      expect(d.privateAudio).toBe(true);
+      const access = (j?: unknown) => api().post(`/v1/admin/reports/${r.id}/access`).set(auth('mod')).send(j === undefined ? {} : { justification: j });
+      await access().expect(400);
+      await access('corto').expect(400);
+      await api().post(`/v1/admin/reports/${r.id}/access`).set(auth('berta')).send({ justification: 'quiero curiosear el chat de otros' }).expect(403);
+      expect(await db.moderationAction.count({ where: { reportId: r.id, action: 'ACCESS_PRIVATE_CONTENT' } })).toBe(0);
+      const ok = (await access('Denuncia por acoso; compruebo si hay amenazas').expect(200)).body;
+      expect(ok.previewUrl).toContain('sig=');
+      const logged = await db.moderationAction.findMany({ where: { reportId: r.id, action: 'ACCESS_PRIVATE_CONTENT' } });
+      expect(logged).toHaveLength(1);
+      expect(logged[0]).toMatchObject({ moderatorId: ids.mod, targetType: 'MESSAGE', targetId: msg.id, note: 'Denuncia por acoso; compruebo si hay amenazas' });
+      await access('Segunda escucha, otra vez justificada').expect(200);
+      expect(await db.moderationAction.count({ where: { reportId: r.id, action: 'ACCESS_PRIVATE_CONTENT' } })).toBe(2); // cada escucha cuenta
+      // Solo mensajes, y solo mientras la denuncia está abierta.
+      const pr = (await report('abel', 'POST', (await mkPost('diana')).id, 'SPAM').expect(200)).body;
+      await api().post(`/v1/admin/reports/${pr.id}/access`).set(auth('mod')).send({ justification: 'una justificación larga y válida' }).expect(400);
+      await resolve('mod', r.id, 'DISMISS').expect(200);
+      await access('Con la denuncia ya cerrada, de nuevo').expect(409);
+    });
+
     it('retirar contenido no vale para personas', async () => {
       const r = (await report('berta', 'USER', ids.abel, 'OTHER').expect(200)).body;
       await resolve('mod', r.id, 'REMOVE_CONTENT').expect(400);

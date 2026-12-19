@@ -2,7 +2,7 @@ import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post, Query, Req
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Throttle } from '@nestjs/throttler';
 import { ReportReason, ReportStatus, ReportTarget } from '@prisma/client';
-import { IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 import { JwtAuthGuard, Roles, RolesGuard } from '../auth/auth.guard';
 import { PageDto } from '../profiles/dto/profiles.dto';
 import { ModerationService } from './moderation.service';
@@ -41,6 +41,10 @@ export class ReportsController {
   create(@Req() req: Req_, @Body() dto: CreateReportDto) { return this.reports.create(req.user.sub, dto); }
 }
 
+class AccessDto {
+  @IsString() @MinLength(15) @MaxLength(500) justification!: string;
+}
+
 @ApiTags('moderation')
 @ApiBearerAuth()
 @UseGuards(JwtAuthGuard, RolesGuard)
@@ -58,6 +62,11 @@ export class ModerationController {
   @Post('reports/:id/resolve') @HttpCode(200)
   resolve(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Body() dto: ResolveDto) {
     return this.svc.resolve({ id: req.user.sub, role: req.user.role }, id, dto.action, dto.note);
+  }
+
+  @Post('reports/:id/access') @HttpCode(200) @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  access(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Body() dto: AccessDto) {
+    return this.svc.accessPrivate({ id: req.user.sub }, id, dto.justification);
   }
 
   @Post('users/:id/restore') @HttpCode(204) @Roles('ADMIN')

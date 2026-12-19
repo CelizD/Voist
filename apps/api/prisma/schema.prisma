@@ -470,6 +470,7 @@ enum ModerationActionType {
   REMOVE_CONTENT
   SUSPEND_USER
   RESTORE_USER
+  ACCESS_PRIVATE_CONTENT
 }
 
 // Registro de auditoría de lo que hace el equipo de moderación.
