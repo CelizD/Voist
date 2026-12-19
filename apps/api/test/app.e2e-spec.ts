@@ -18,6 +18,7 @@ const { AppModule } = require('../src/app.module');
 const { OIDC_VERIFIERS, OidcVerifier } = require('../src/auth/oidc.verifier');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { StorageService } = require('../src/audio/storage.service');
+const { AudioQueue } = require('../src/audio/audio.queue');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { NotificationsService } = require('../src/notifications/notifications.service');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -2937,9 +2938,13 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(objects.has(`raw/${ids.ana}/${bad}`)).toBe(false);
       const row = await db.audioAsset.findUniqueOrThrow({ where: { id: bad } });
       expect([row.status, row.error]).toEqual(['FAILED', 'El archivo no es un audio válido']);
+      // El job no se encola de verdad: el API de CI no tiene Redis.
+      const enqueue = jest.spyOn(app.get(AudioQueue), 'enqueue').mockResolvedValue(undefined);
       const good = await mk(Buffer.concat([Buffer.from('\0\0\0\x18ftypM4A \0\0\0\0'), Buffer.alloc(40)]));
       const ok = await api().post(`/v1/audio/uploads/${good}/complete`).set(auth('ana'));
       expect(ok.status).toBeLessThan(300);
+      expect(enqueue).toHaveBeenCalledTimes(1);
+      enqueue.mockRestore();
     });
 
     it('cabeceras de seguridad en toda respuesta, también en errores', async () => {
