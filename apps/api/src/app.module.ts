@@ -1,3 +1,4 @@
+import { ChatsModule } from './chats/chats.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { APP_GUARD } from '@nestjs/core';
@@ -28,6 +29,7 @@ import { PrismaModule } from './prisma/prisma.module';
     FeedModule,
     InteractionsModule,
     NotificationsModule,
+    ChatsModule,
     HealthModule,
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

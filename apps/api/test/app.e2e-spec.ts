@@ -991,4 +991,142 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       });
     });
   });
+  describe('chats de voz (F09)', () => {
+    const open = async (as: string, to: string) => (await api().post('/v1/conversations').set(auth(as)).send({ username: to }).expect(200)).body;
+    const msgAsset = (as: string, over: Record<string, unknown> = {}) => asset(ids[as], { purpose: 'MESSAGE', durationMs: 3000, ...over });
+    const say = async (as: string, conv: string, over: Record<string, unknown> = {}) => {
+      const a = await msgAsset(as, over);
+      return api().post(`/v1/conversations/${conv}/messages`).set(auth(as)).send({ assetId: a.id });
+    };
+    const chatUnread = async (as: string) => (await api().get('/v1/conversations/unread-count').set(auth(as)).expect(200)).body.count;
+
+    beforeAll(async () => {
+      for (const u of ['cora', 'dani', 'eli', 'fer']) await seedUser(u);
+    });
+
+    it('requiere sesión', async () => {
+      await api().get('/v1/conversations').expect(401);
+      await api().post('/v1/conversations').send({ username: 'dani' }).expect(401);
+      await api().get('/v1/conversations/unread-count').expect(401);
+    });
+
+    it('abrir es idempotente desde ambos lados; no con uno mismo ni con quien no existe', async () => {
+      const a = await open('cora', 'dani');
+      const b = await open('dani', 'cora');
+      expect(a.id).toBe(b.id);
+      expect(a.with.username).toBe('dani');
+      await api().post('/v1/conversations').set(auth('cora')).send({ username: 'cora' }).expect(400);
+      await api().post('/v1/conversations').set(auth('cora')).send({ username: 'nadie-aqui' }).expect(404);
+      expect(await db.conversation.count({ where: { OR: [{ userAId: ids.cora }, { userBId: ids.cora }] } })).toBe(1);
+    });
+
+    it('enviar: solo audio propio, MESSAGE y procesado; uno por audio; solo participantes', async () => {
+      const c = await open('cora', 'dani');
+      const ok = await say('cora', c.id);
+      expect(ok.status).toBe(201);
+      expect(ok.body).toMatchObject({ mine: true, durationMs: 3000 });
+      expect(JSON.stringify(ok.body)).not.toMatch(/audioKey|audio\//);
+
+      const reused = await db.message.findFirstOrThrow({ where: { conversationId: c.id } });
+      await api().post(`/v1/conversations/${c.id}/messages`).set(auth('cora')).send({ assetId: reused.assetId }).expect(400);
+      // De otra persona, de otro propósito o sin procesar.
+      const alien = await msgAsset('dani');
+      await api().post(`/v1/conversations/${c.id}/messages`).set(auth('cora')).send({ assetId: alien.id }).expect(400);
+      const post = await asset(ids.cora, { purpose: 'POST' });
+      await api().post(`/v1/conversations/${c.id}/messages`).set(auth('cora')).send({ assetId: post.id }).expect(400);
+      const raw = await msgAsset('cora', { status: 'PROCESSING' });
+      await api().post(`/v1/conversations/${c.id}/messages`).set(auth('cora')).send({ assetId: raw.id }).expect(400);
+      // Una tercera persona ni la ve.
+      await say('eli', c.id).then((r) => expect(r.status).toBe(404));
+      await api().get(`/v1/conversations/${c.id}/messages`).set(auth('eli')).expect(404);
+    });
+
+    it('no leídos por persona: enviar no cuenta para quien envía; leer lo deja en cero', async () => {
+      const c = await open('cora', 'dani');
+      const before = await chatUnread('dani');
+      await say('cora', c.id).then((r) => expect(r.status).toBe(201));
+      await say('cora', c.id);
+      expect(await chatUnread('dani')).toBe(before + 2);
+      const list = (await api().get('/v1/conversations').set(auth('dani')).expect(200)).body.items;
+      const mine = list.find((i: any) => i.id === c.id);
+      expect(mine).toMatchObject({ unread: before + 2, with: { username: 'cora' }, lastMessage: { mine: false } });
+      expect((await api().get('/v1/conversations').set(auth('cora')).expect(200)).body.items.find((i: any) => i.id === c.id).unread).toBe(0);
+      await api().post(`/v1/conversations/${c.id}/read`).set(auth('dani')).expect(204);
+      await api().post(`/v1/conversations/${c.id}/read`).set(auth('dani')).expect(204); // idempotente
+      expect(await chatUnread('dani')).toBe(0);
+      await api().post(`/v1/conversations/${c.id}/read`).set(auth('eli')).expect(404);
+    });
+
+    it('la lista solo trae conversaciones con mensajes y la pagina por cursor', async () => {
+      await open('cora', 'fer'); // sin mensajes
+      expect((await api().get('/v1/conversations').set(auth('cora')).expect(200)).body.items.map((i: any) => i.with.username)).not.toContain('fer');
+      const c2 = await open('cora', 'eli');
+      await say('eli', c2.id);
+      const p1 = (await api().get('/v1/conversations?limit=1').set(auth('cora')).expect(200)).body;
+      expect(p1.items).toHaveLength(1);
+      expect(p1.items[0].with.username).toBe('eli'); // la más reciente
+      const p2 = (await api().get(`/v1/conversations?limit=1&cursor=${p1.nextCursor}`).set(auth('cora')).expect(200)).body;
+      expect(p2.items[0].with.username).toBe('dani');
+      expect(p2.nextCursor).toBeNull();
+    });
+
+    it('mensajes: más nuevos primero, paginados; borrar solo el propio y deja de verse', async () => {
+      const c = await open('cora', 'dani');
+      const all = (await api().get(`/v1/conversations/${c.id}/messages`).set(auth('cora')).expect(200)).body;
+      const created = all.items.map((m: any) => m.createdAt);
+      expect([...created].sort().reverse()).toEqual(created);
+      const p1 = (await api().get(`/v1/conversations/${c.id}/messages?limit=2`).set(auth('cora')).expect(200)).body;
+      expect(p1.items).toHaveLength(2);
+      const p2 = (await api().get(`/v1/conversations/${c.id}/messages?limit=2&cursor=${p1.nextCursor}`).set(auth('cora')).expect(200)).body;
+      expect(p2.items.map((m: any) => m.id)).not.toEqual(expect.arrayContaining(p1.items.map((m: any) => m.id)));
+
+      const target = all.items.find((m: any) => m.mine);
+      await api().delete(`/v1/messages/${target.id}`).set(auth('dani')).expect(403);
+      await api().delete(`/v1/messages/${target.id}`).set(auth('cora')).expect(204);
+      await api().delete(`/v1/messages/${target.id}`).set(auth('cora')).expect(404);
+      const after = (await api().get(`/v1/conversations/${c.id}/messages`).set(auth('dani')).expect(200)).body.items;
+      expect(after.map((m: any) => m.id)).not.toContain(target.id);
+    });
+
+    it('reproducir: URL firmada solo para las dos personas', async () => {
+      const c = await open('cora', 'dani');
+      const sent = (await say('cora', c.id)).body;
+      const r = await api().post(`/v1/messages/${sent.id}/play`).set(auth('dani')).expect(200);
+      expect(r.body).toMatchObject({ durationMs: 3000, expiresInSeconds: 300 });
+      expect(r.body.url).toContain('sig=');
+      await api().post(`/v1/messages/${sent.id}/play`).set(auth('cora')).expect(200);
+      await api().post(`/v1/messages/${sent.id}/play`).set(auth('eli')).expect(404);
+    });
+
+    it('bloquear corta el chat en ambos sentidos: no se envía, no se lista, no se oye', async () => {
+      const c = await open('eli', 'fer');
+      const sent = (await say('fer', c.id)).body;
+      await api().post('/v1/users/fer/block').set(auth('eli')).expect(204);
+      expect((await say('fer', c.id)).status).toBe(403);
+      expect((await say('eli', c.id)).status).toBe(403);
+      await api().post('/v1/conversations').set(auth('fer')).send({ username: 'eli' }).expect(404);
+      await api().get(`/v1/conversations/${c.id}/messages`).set(auth('eli')).expect(404);
+      await api().post(`/v1/messages/${sent.id}/play`).set(auth('eli')).expect(404);
+      expect((await api().get('/v1/conversations').set(auth('eli')).expect(200)).body.items.map((i: any) => i.id)).not.toContain(c.id);
+      expect((await api().get('/v1/conversations').set(auth('fer')).expect(200)).body.items.map((i: any) => i.id)).not.toContain(c.id);
+      expect(await chatUnread('eli')).toBe(0);
+      await api().delete('/v1/users/fer/block').set(auth('eli')).expect(204);
+    });
+
+    it('límite diario de mensajes', async () => {
+      const c = await open('dani', 'fer');
+      const startOfDay = new Date();
+      startOfDay.setUTCHours(0, 0, 0, 0);
+      const base = await db.message.count({ where: { senderId: ids.dani, createdAt: { gte: startOfDay } } });
+      const left = 300 - base;
+      const a = await asset(ids.dani, { purpose: 'MESSAGE' });
+      const rows = Array.from({ length: left }, (_, i) => i);
+      for (const i of rows) {
+        const x = await asset(ids.dani, { purpose: 'MESSAGE' });
+        await db.message.create({ data: { conversationId: c.id, senderId: ids.dani, assetId: x.id, audioKey: x.key!, durationMs: 1000 } });
+        void i;
+      }
+      await api().post(`/v1/conversations/${c.id}/messages`).set(auth('dani')).send({ assetId: a.id }).expect(429);
+    });
+  });
 });

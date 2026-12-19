@@ -152,4 +152,28 @@ describe('NotificationsService + push', () => {
     await c.svc.notify({ userId: 'u1', actorId: 'u2', type: 'FOLLOW' });
     expect(c.prisma.notification.createMany).not.toHaveBeenCalled();
   });
+
+  it('mensaje de voz: push con la conversación, sin crear aviso en la bandeja', async () => {
+    const { svc, prisma, push } = setup('sent');
+    await svc.pushMessage('u1', 'u2', 'c1');
+    expect(push.send).toHaveBeenCalledTimes(2);
+    expect(push.send.mock.calls[0][2]).toMatchObject({
+      body: 'Bob Rivera te envió un mensaje de voz', data: { type: 'MESSAGE', conversationId: 'c1', username: 'bob' },
+    });
+    expect(prisma.notification.createMany).not.toHaveBeenCalled();
+  });
+
+  it('mensaje de voz: nada si hay bloqueo o silencio, y nunca lanza', async () => {
+    const a = setup('sent');
+    a.prisma.block.count.mockResolvedValue(1);
+    await a.svc.pushMessage('u1', 'u2', 'c1');
+    const b = setup('sent');
+    b.prisma.mute.count.mockResolvedValue(1);
+    await b.svc.pushMessage('u1', 'u2', 'c1');
+    expect(a.push.send).not.toHaveBeenCalled();
+    expect(b.push.send).not.toHaveBeenCalled();
+    const c = setup('sent');
+    c.prisma.pushDevice.findMany.mockRejectedValue(new Error('db'));
+    await expect(c.svc.pushMessage('u1', 'u2', 'c1')).resolves.toBeUndefined();
+  });
 });

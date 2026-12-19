@@ -66,6 +66,9 @@ model User {
   notifications      Notification[]      @relation("notifRecipient")
   notificationsMade  Notification[]      @relation("notifActor")
   pushDevices        PushDevice[]
+  conversationsA     Conversation[]      @relation("convA")
+  conversationsB     Conversation[]      @relation("convB")
+  messagesSent       Message[]
   audioAssets        AudioAsset[]
   identities         AuthIdentity[]
   closeCircle        CloseFriend[]       @relation("circleOwner")
@@ -243,6 +246,7 @@ model AudioAsset {
   owner       User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)
   post        Post?
   reply       Reply?
+  message     Message?
 
   @@index([ownerId, createdAt])
 }
@@ -351,4 +355,40 @@ model PushDevice {
   user       User         @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+// Chat de voz 1 a 1. El par se guarda ordenado (userAId < userBId) para que sea único.
+model Conversation {
+  id            String    @id @default(uuid())
+  userAId       String
+  userBId       String
+  createdAt     DateTime  @default(now())
+  lastMessageAt DateTime?
+  lastReadAtA   DateTime?
+  lastReadAtB   DateTime?
+  userA         User      @relation("convA", fields: [userAId], references: [id], onDelete: Cascade)
+  userB         User      @relation("convB", fields: [userBId], references: [id], onDelete: Cascade)
+  messages      Message[]
+
+  @@unique([userAId, userBId])
+  @@index([userAId, lastMessageAt])
+  @@index([userBId, lastMessageAt])
+}
+
+model Message {
+  id             String       @id @default(uuid())
+  conversationId String
+  senderId       String
+  assetId        String       @unique
+  audioKey       String // clave S3 privada, nunca expuesta
+  durationMs     Int
+  waveform       Json?
+  createdAt      DateTime     @default(now())
+  deletedAt      DateTime?
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)
+  asset          AudioAsset   @relation(fields: [assetId], references: [id])
+
+  @@index([conversationId, createdAt])
+  @@index([senderId, createdAt])
 }

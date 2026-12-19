@@ -51,6 +51,34 @@ export class NotificationsService {
     }
   }
 
+  /**
+   * Push de un mensaje de voz nuevo. No crea aviso en la bandeja (el chat tiene su propio contador
+   * de no oídos) y respeta bloqueos y silencios. Nunca lanza.
+   */
+  async pushMessage(recipientId: string, senderId: string, conversationId: string): Promise<void> {
+    try {
+      if (!this.push.enabled || recipientId === senderId) return;
+      const [blocked, muted, actor] = await Promise.all([
+        this.prisma.block.count({ where: { OR: [{ blockerId: recipientId, blockedId: senderId }, { blockerId: senderId, blockedId: recipientId }] } }),
+        this.prisma.mute.count({ where: { muterId: recipientId, mutedId: senderId } }),
+        this.prisma.user.findUnique({ where: { id: senderId }, select: { username: true, displayName: true } }),
+      ]);
+      if (blocked > 0 || muted > 0) return;
+      const msg: PushMessage = {
+        title: 'voist.',
+        body: `${actor?.displayName || actor?.username || 'Alguien'} te envió un mensaje de voz`,
+        data: { type: 'MESSAGE', conversationId, ...(actor ? { username: actor.username } : {}) },
+      };
+      const devices = await this.prisma.pushDevice.findMany({ where: { userId: recipientId } });
+      for (const d of devices) {
+        const r = await this.push.send(d.token, d.platform, msg);
+        if (r === 'invalid-token') await this.prisma.pushDevice.deleteMany({ where: { id: d.id } });
+      }
+    } catch (e) {
+      this.log.warn(`Push de mensaje fallido: ${(e as Error).message}`);
+    }
+  }
+
   private async message(n: NotifyInput): Promise<PushMessage> {
     const actor = await this.prisma.user.findUnique({ where: { id: n.actorId }, select: { username: true, displayName: true } });
     const who = actor?.displayName || actor?.username || 'Alguien';

@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/api_client.dart';
 import '../../auth/presentation/auth_controller.dart';
+import '../../chats/data/chats_repository_impl.dart';
 import '../../interactions/presentation/like_button.dart';
 import '../../playback/presentation/post_player.dart';
 import '../../posts/domain/post.dart';
@@ -170,8 +171,11 @@ class _Header extends ConsumerWidget {
             onPressed: () => _edit(context, ref),
             child: const Text('Editar perfil'),
           )
-        else
+        else ...[
           _FollowButton(profile: profile),
+          const SizedBox(height: 8),
+          _MessageButton(profile: profile),
+        ],
       ],
     );
   }
@@ -397,6 +401,48 @@ class _FollowButtonState extends ConsumerState<_FollowButton> {
               child: child),
     );
   }
+}
+
+/// Abre (o crea) el chat de voz con esta persona.
+class _MessageButton extends ConsumerStatefulWidget {
+  const _MessageButton({required this.profile});
+
+  final Profile profile;
+
+  @override
+  ConsumerState<_MessageButton> createState() => _MessageButtonState();
+}
+
+class _MessageButtonState extends ConsumerState<_MessageButton> {
+  bool _busy = false;
+
+  Future<void> _open() async {
+    setState(() => _busy = true);
+    try {
+      final c =
+          await ref.read(chatsRepositoryProvider).open(widget.profile.username);
+      if (mounted) await context.push('/chats/${c.id}', extra: c.partner);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text(toApiException(e).message)));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: double.infinity,
+        child: OutlinedButton.icon(
+          key: const Key('message-user'),
+          onPressed: _busy ? null : _open,
+          icon: const Icon(Icons.chat_bubble_outline),
+          label: const Text('Enviar mensaje de voz'),
+        ),
+      );
 }
 
 class _Posts extends ConsumerWidget {

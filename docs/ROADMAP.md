@@ -146,5 +146,13 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Cliente: campana con insignia en Inicio (consulta cada minuto), pantalla de avisos (marca leído al abrir, paginada), toque → perfil o respuestas de la publicación (`GET /posts/:id`), registro/baja del token push según la sesión
 - [ ] Pendiente: el origen real del token (`firebase_messaging`) necesita `google-services.json` / clave APNs que no tengo; hoy `NoPushTokenSource` no registra nada. Permiso POST_NOTIFICATIONS en Android 13+. Diseñado sin poder releer el PDF.
 
+## F09 Chats de voz
+- [x] Modelo `Conversation` (par ordenado, único) y `Message` (migración 0010); solo mensajes de voz (propósito MESSAGE, ≤ 300 s, ya procesado, de uso único), sin texto
+- [x] `POST /v1/conversations` (abre o recupera; no con uno mismo; bloqueo en cualquier sentido → 404; máx. 20 nuevas/día), `GET /conversations` (solo con mensajes, por actividad, con cursor, último mensaje y no oídos; oculta bloqueados y cuentas eliminadas), `GET /conversations/unread-count`, `GET/POST /conversations/:id/messages` (más nuevos primero; máx. 300/día; bloqueado → 403), `POST /conversations/:id/read`, `DELETE /messages/:id` (solo quien lo envió; borrado lógico), `POST /messages/:id/play` (URL firmada de 5 min solo para las dos personas)
+- [x] Push de «te envió un mensaje de voz» por el mismo FCM (sin fila en la bandeja de avisos; respeta bloqueos y silencios)
+- [x] Cliente: pestaña Chats (lista con vista previa, no oídos e insignia en la barra inferior), pantalla de conversación (burbujas, play con URL pedida al tocar, borrar lo propio, grabadora hasta 5 min que reutiliza la de respuestas, refresco cada 15 s, marca leído al abrir) y botón «Enviar mensaje de voz» en perfiles ajenos
+- [x] Pruebas: 9 e2e nuevas en PostgreSQL real (mutación comprobada en el bloqueo al enviar), 2 unitarias del push y 14 de Flutter
+- [ ] Pendiente: tiempo real (hoy se consulta cada 15 s/1 min; WebSocket/SSE), chats de grupo, confirmaciones de entrega, solicitudes de mensaje de desconocidos (hoy cualquiera puede escribir salvo bloqueos y los límites diarios), reportar/moderar, abrir el chat desde el push (el token real depende de Firebase). Diseñado sin poder releer el PDF: conviene revisarlo contra él.
+
 ## Siguiente
-F09 parte 2: chats de voz.
+Revisión de F07/F08/F09 contra el plan (hace falta volver a adjuntar el PDF) y los pendientes de arriba.

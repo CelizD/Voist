@@ -171,8 +171,8 @@ class RepliesScreen extends ConsumerWidget {
   }
 }
 
-/// Una respuesta: reproduce con una URL firmada pedida al tocar (nunca se precarga).
-class ReplyTile extends ConsumerStatefulWidget {
+/// Una respuesta: autora, borrar y un [VoiceClip] que pide la URL firmada al tocar.
+class ReplyTile extends ConsumerWidget {
   const ReplyTile(
       {super.key,
       required this.reply,
@@ -184,10 +184,67 @@ class ReplyTile extends ConsumerStatefulWidget {
   final VoidCallback onDelete;
 
   @override
-  ConsumerState<ReplyTile> createState() => _ReplyTileState();
+  Widget build(BuildContext context, WidgetRef ref) {
+    final r = reply;
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(children: [
+              Expanded(
+                  child: Text('${r.authorName} · @${r.authorUsername}',
+                      style: Theme.of(context).textTheme.labelLarge)),
+              if (canDelete)
+                IconButton(
+                  key: Key('reply-delete-${r.id}'),
+                  tooltip: 'Borrar respuesta',
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: onDelete,
+                ),
+            ]),
+            VoiceClip(
+              tag: 'reply:${r.id}',
+              playKey: Key('reply-play-${r.id}'),
+              errorKey: Key('reply-error-${r.id}'),
+              waveform: r.waveform,
+              duration: r.duration,
+              loadUrl: () =>
+                  ref.read(interactionsRepositoryProvider).replyUrl(r.id),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
-class _ReplyTileState extends ConsumerState<ReplyTile> {
+/// Reproductor corto de un audio: la URL firmada se pide al tocar play (nunca se precarga) y se
+/// descarta al terminar, porque puede caducar. Pausa lo demás al empezar.
+class VoiceClip extends ConsumerStatefulWidget {
+  const VoiceClip({
+    super.key,
+    required this.tag,
+    required this.playKey,
+    required this.errorKey,
+    required this.waveform,
+    required this.duration,
+    required this.loadUrl,
+  });
+
+  final String tag;
+  final Key playKey;
+  final Key errorKey;
+  final List<int> waveform;
+  final Duration duration;
+  final Future<String> Function() loadUrl;
+
+  @override
+  ConsumerState<VoiceClip> createState() => _VoiceClipState();
+}
+
+class _VoiceClipState extends ConsumerState<VoiceClip> {
   AudioEngine? _engine;
   StreamSubscription<Duration>? _pos;
   StreamSubscription<void>? _done;
@@ -196,7 +253,7 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
   Duration _position = Duration.zero;
   String? _error;
 
-  String get _tag => 'reply:${widget.reply.id}';
+  String get _tag => widget.tag;
 
   Future<void> _toggle() async {
     if (_loading) return;
@@ -211,9 +268,7 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
     });
     try {
       if (_engine == null) {
-        final url = await ref
-            .read(interactionsRepositoryProvider)
-            .replyUrl(widget.reply.id);
+        final url = await widget.loadUrl();
         final e = ref.read(audioEngineFactoryProvider)();
         _engine = e;
         _pos = e.position.listen((p) {
@@ -264,79 +319,90 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
         setState(() => _playing = false);
       }
     });
-    final r = widget.reply;
-    final total = r.durationMs;
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Expanded(
-                  child: Text('${r.authorName} · @${r.authorUsername}',
-                      style: Theme.of(context).textTheme.labelLarge)),
-              if (widget.canDelete)
-                IconButton(
-                  key: Key('reply-delete-${r.id}'),
-                  tooltip: 'Borrar respuesta',
-                  icon: const Icon(Icons.delete_outline),
-                  onPressed: widget.onDelete,
+    final total = widget.duration.inMilliseconds;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          _loading
+              ? const SizedBox(
+                  width: 48,
+                  height: 48,
+                  child: Padding(
+                      padding: EdgeInsets.all(12),
+                      child: CircularProgressIndicator(strokeWidth: 2)))
+              : IconButton(
+                  key: widget.playKey,
+                  iconSize: 36,
+                  icon: Icon(_playing
+                      ? Icons.pause_circle_filled
+                      : Icons.play_circle_filled),
+                  onPressed: _toggle,
                 ),
-            ]),
-            Row(children: [
-              _loading
-                  ? const SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: Padding(
-                          padding: EdgeInsets.all(12),
-                          child: CircularProgressIndicator(strokeWidth: 2)))
-                  : IconButton(
-                      key: Key('reply-play-${r.id}'),
-                      iconSize: 36,
-                      icon: Icon(_playing
-                          ? Icons.pause_circle_filled
-                          : Icons.play_circle_filled),
-                      onPressed: _toggle,
-                    ),
-              Expanded(
-                child: WaveformView(
-                  values: r.waveform,
-                  height: 32,
-                  progress: total == 0
-                      ? 0
-                      : (_position.inMilliseconds / total).clamp(0.0, 1.0),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Text(formatDuration(r.duration)),
-            ]),
-            if (_error != null)
-              Text(_error!,
-                  key: Key('reply-error-${r.id}'),
-                  style: TextStyle(color: Theme.of(context).colorScheme.error)),
-          ],
-        ),
-      ),
+          Expanded(
+            child: WaveformView(
+              values: widget.waveform,
+              height: 32,
+              progress: total == 0
+                  ? 0
+                  : (_position.inMilliseconds / total).clamp(0.0, 1.0),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text(formatDuration(widget.duration)),
+        ]),
+        if (_error != null)
+          Text(_error!,
+              key: widget.errorKey,
+              style: TextStyle(color: Theme.of(context).colorScheme.error)),
+      ],
     );
   }
 }
 
 enum _Stage { idle, recording, recorded, sending }
 
-/// Grabadora mínima para responder: graba (máx. 2 min), sube como REPLY y crea la respuesta.
-/// Si enviar falla, el audio ya subido se conserva y el reintento no lo vuelve a subir.
-class ReplyComposer extends ConsumerStatefulWidget {
+/// Grabadora de la respuesta a una publicación (máx. 2 min, propósito REPLY).
+class ReplyComposer extends ConsumerWidget {
   const ReplyComposer({super.key, required this.postId});
 
   final String postId;
 
   @override
-  ConsumerState<ReplyComposer> createState() => _ReplyComposerState();
+  Widget build(BuildContext context, WidgetRef ref) => VoiceComposer(
+        purpose: 'REPLY',
+        max: maxReply,
+        hint: 'Toca para grabar tu respuesta (máx. 2 min)',
+        submit: (assetId) async {
+          await ref
+              .read(interactionsRepositoryProvider)
+              .createReply(postId, assetId);
+        },
+      );
 }
 
-class _ReplyComposerState extends ConsumerState<ReplyComposer> {
+/// Grabadora en hoja inferior: graba, sube con el [purpose] y llama a [submit] con el audio.
+/// Si enviar falla, el audio ya subido se conserva y el reintento no lo vuelve a subir.
+/// Cierra la hoja con `true` al enviar.
+class VoiceComposer extends ConsumerStatefulWidget {
+  const VoiceComposer({
+    super.key,
+    required this.purpose,
+    required this.max,
+    required this.hint,
+    required this.submit,
+  });
+
+  final String purpose;
+  final Duration max;
+  final String hint;
+  final Future<void> Function(String assetId) submit;
+
+  @override
+  ConsumerState<VoiceComposer> createState() => _VoiceComposerState();
+}
+
+class _VoiceComposerState extends ConsumerState<VoiceComposer> {
   _Stage _stage = _Stage.idle;
   Duration _elapsed = Duration.zero;
   Timer? _timer;
@@ -364,7 +430,7 @@ class _ReplyComposerState extends ConsumerState<ReplyComposer> {
       });
       _timer = Timer.periodic(const Duration(milliseconds: 100), (_) {
         final next = _elapsed + const Duration(milliseconds: 100);
-        if (next >= maxReply) {
+        if (next >= widget.max) {
           _stop();
         } else {
           setState(() => _elapsed = next);
@@ -393,11 +459,9 @@ class _ReplyComposerState extends ConsumerState<ReplyComposer> {
     try {
       _assetId ??= (await ref
               .read(uploadServiceProvider)
-              .upload(File(_path!), purpose: 'REPLY'))
+              .upload(File(_path!), purpose: widget.purpose))
           .assetId;
-      await ref
-          .read(interactionsRepositoryProvider)
-          .createReply(widget.postId, _assetId!);
+      await widget.submit(_assetId!);
       if (mounted) Navigator.of(context).pop(true);
     } catch (e) {
       if (mounted) {
@@ -431,7 +495,7 @@ class _ReplyComposerState extends ConsumerState<ReplyComposer> {
           const SizedBox(height: 8),
           Text(
               switch (_stage) {
-                _Stage.idle => 'Toca para grabar tu respuesta (máx. 2 min)',
+                _Stage.idle => widget.hint,
                 _Stage.recording => 'Grabando…',
                 _Stage.recorded => 'Lista para enviar',
                 _Stage.sending => 'Enviando…',

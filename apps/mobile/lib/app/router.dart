@@ -8,6 +8,8 @@ import '../features/auth/presentation/register_screen.dart';
 import '../features/drafts/presentation/drafts_screen.dart';
 import '../features/feed/presentation/feed_screens.dart';
 import '../features/interactions/presentation/replies_screen.dart';
+import '../features/chats/domain/chats.dart';
+import '../features/chats/presentation/chats_screens.dart';
 import '../features/notifications/presentation/notifications_screen.dart';
 import '../features/playback/presentation/history_screen.dart';
 import '../features/posts/domain/post.dart';
@@ -70,6 +72,14 @@ final routerProvider = Provider<GoRouter>((ref) {
       GoRoute(
           path: '/notifications',
           builder: (_, __) => const NotificationsScreen()),
+      GoRoute(
+        path: '/chats/:id',
+        builder: (_, state) => ChatScreen(
+            conversationId: state.pathParameters['id']!,
+            partner: state.extra is ChatPartner
+                ? state.extra! as ChatPartner
+                : null),
+      ),
       GoRoute(path: '/history', builder: (_, __) => const HistoryScreen()),
       GoRoute(
         path: '/publish',
@@ -81,7 +91,7 @@ final routerProvider = Provider<GoRouter>((ref) {
           _branch('/home', (_) => const HomeScreen()),
           _branch('/explore', (_) => const ExploreScreen()),
           _branch('/record', (_) => const RecorderScreen()),
-          _branch('/chats', (_) => const _Placeholder('Chats')),
+          _branch('/chats', (_) => const ChatsScreen()),
           _branch('/profile', (_) => const ProfileScreen()),
         ],
       ),
@@ -96,14 +106,4 @@ StatefulShellBranch _branch(
   return StatefulShellBranch(
     routes: [GoRoute(path: path, builder: (context, _) => builder(context))],
   );
-}
-
-class _Placeholder extends StatelessWidget {
-  const _Placeholder(this.text);
-
-  final String text;
-
-  @override
-  Widget build(BuildContext context) =>
-      Scaffold(body: Center(child: Text(text)));
 }
