@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/network/api_client.dart';
 import '../../posts/domain/post.dart';
 import '../data/audio_engine.dart';
+import '../data/audio_handler.dart';
 import '../data/playback_repository_impl.dart';
 import '../domain/playback.dart';
 
@@ -69,7 +70,8 @@ class PlayerController extends StateNotifier<PlayerState> {
       ..add(e.position.listen(_onPosition))
       ..add(e.completed.listen((_) => _onCompleted()))
       ..add(e.interrupted.listen((_) => pause()))
-      ..add(e.errors.listen((_) => _onEngineError()));
+      ..add(e.errors.listen((_) => _onEngineError()))
+      ..add(e.remote.listen(onRemote));
     return e;
   }
 
@@ -81,6 +83,34 @@ class PlayerController extends StateNotifier<PlayerState> {
   bool _busy = false;
 
   Duration get _total => _post.duration;
+
+  AudioMeta get _meta => AudioMeta(
+        id: _post.id,
+        title: (_post.title?.isNotEmpty ?? false)
+            ? _post.title!
+            : 'Audio de ${_post.authorLabel}',
+        artist: _post.authorLabel,
+        duration: _post.oneListen ? null : _post.duration,
+        oneListen: _post.oneListen,
+      );
+
+  /// Órdenes desde la notificación, la pantalla de bloqueo o los auriculares. Pasan por aquí
+  /// y no directo al reproductor: continuar un OneListen vuelve a pedir permiso al servidor.
+  Future<void> onRemote(RemoteCommand c) async {
+    switch (c) {
+      case RemoteCommand.play:
+        if (state.status == PlayerStatus.paused ||
+            state.status == PlayerStatus.error) {
+          await toggle();
+        }
+      case RemoteCommand.pause:
+        await pause();
+      case RemoteCommand.rewind:
+        await skip(-skipStep);
+      case RemoteCommand.forward:
+        await skip(skipStep);
+    }
+  }
 
   void _onPosition(Duration p) {
     if (state.status != PlayerStatus.playing) return;
@@ -116,7 +146,7 @@ class PlayerController extends StateNotifier<PlayerState> {
         final grant = await _repo.play(_post.id);
         _grant = grant;
         _base = Duration(milliseconds: grant.positionMs);
-        await _engine.load(grant.url);
+        await _engine.load(grant.url, meta: _meta);
         if (!grant.oneListen) await _engine.setSpeed(state.speed);
         await _engine.play();
         if (grant.oneListen) _startBeat(grant);
@@ -260,5 +290,18 @@ final playerControllerProvider = StateNotifierProvider.autoDispose
   ref.listen<String?>(activePostProvider, (_, id) {
     if (id != post.id) ctrl.pause();
   });
+  // Mientras suena (o carga) el audio sigue vivo aunque se salga de la pantalla o la lista:
+  // así el audio continúa en segundo plano y la notificación puede controlarlo.
+  KeepAliveLink? link;
+  ctrl.addListener((s) {
+    final active =
+        s.status == PlayerStatus.playing || s.status == PlayerStatus.loading;
+    if (active) {
+      link ??= ref.keepAlive();
+    } else {
+      link?.close();
+      link = null;
+    }
+  }, fireImmediately: false);
   return ctrl;
 });

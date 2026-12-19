@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:audio_service/audio_service.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:just_audio/just_audio.dart' show ProcessingState;
 import 'package:material_ui/material_ui.dart';
 import 'package:voist/core/network/api_client.dart';
 import 'package:voist/features/playback/data/audio_engine.dart';
+import 'package:voist/features/playback/data/audio_handler.dart';
 import 'package:voist/features/playback/data/playback_repository_impl.dart';
 import 'package:voist/features/playback/domain/playback.dart';
 import 'package:voist/features/playback/presentation/player_controller.dart';
@@ -25,9 +28,18 @@ class FakeEngine implements AudioEngine {
   final stop = StreamController<void>.broadcast();
   final err = StreamController<Object>.broadcast();
   bool disposed = false;
+  AudioMeta? lastMeta;
+  final rem = StreamController<RemoteCommand>.broadcast();
 
   @override
-  Future<void> load(String url) async => loaded.add(url);
+  Stream<RemoteCommand> get remote => rem.stream;
+
+  @override
+  Future<void> load(String url, {AudioMeta? meta}) async {
+    loaded.add(url);
+    lastMeta = meta;
+  }
+
   @override
   Future<void> play() async => plays++;
   @override
@@ -146,6 +158,131 @@ void main() {
       ));
       expect(e.code, PlaybackCodes.consumed);
       expect(e.message, 'Ya escuchaste este audio');
+    });
+  });
+
+  group('Segundo plano', () {
+    test('buildPlaybackState: OneListen solo expone reproducir/pausar', () {
+      final st = buildPlaybackState(
+          playing: true,
+          processing: ProcessingState.ready,
+          position: const Duration(seconds: 3),
+          buffered: Duration.zero,
+          speed: 1,
+          oneListen: true);
+      expect(st.controls.map((c) => c.action), [MediaAction.pause]);
+      expect(st.systemActions, isEmpty); // ni buscar ni saltar desde el sistema
+      expect(st.playing, isTrue);
+      expect(st.processingState, AudioProcessingState.ready);
+    });
+
+    test('buildPlaybackState: ilimitado añade ±10 s y refleja la pausa', () {
+      final st = buildPlaybackState(
+          playing: false,
+          processing: ProcessingState.buffering,
+          position: Duration.zero,
+          buffered: Duration.zero,
+          speed: 1.5,
+          oneListen: false);
+      expect(st.controls.map((c) => c.action),
+          [MediaAction.rewind, MediaAction.play, MediaAction.fastForward]);
+      expect(st.processingState, AudioProcessingState.buffering);
+      expect(st.speed, 1.5);
+    });
+
+    test('la carga publica título, autor y duración (nada en OneListen)',
+        () async {
+      final repo = FakePlayback()..one = false;
+      final eng = FakeEngine();
+      final p = post(one: false);
+      final c = make(repo, eng);
+      c.listen(playerControllerProvider(p), (_, __) {});
+      await c.read(playerControllerProvider(p).notifier).toggle();
+      expect(eng.lastMeta!.id, p.id);
+      expect(eng.lastMeta!.artist, p.authorLabel);
+      expect(eng.lastMeta!.duration, p.duration);
+      expect(eng.lastMeta!.oneListen, isFalse);
+
+      final repo2 = FakePlayback();
+      final eng2 = FakeEngine();
+      final p2 = post();
+      final c2 = make(repo2, eng2);
+      c2.listen(playerControllerProvider(p2), (_, __) {});
+      await c2.read(playerControllerProvider(p2).notifier).toggle();
+      expect(eng2.lastMeta!.duration, isNull);
+      expect(eng2.lastMeta!.oneListen, isTrue);
+    });
+
+    test(
+        'órdenes del sistema: pausa, continuar y saltos pasan por el controlador',
+        () async {
+      final repo = FakePlayback()..one = false;
+      final eng = FakeEngine();
+      final p = post(one: false);
+      final c = make(repo, eng);
+      final sub = c.listen(playerControllerProvider(p), (_, __) {});
+      await c.read(playerControllerProvider(p).notifier).toggle();
+
+      eng.pos.add(const Duration(seconds: 30));
+      await settle();
+      eng.rem.add(RemoteCommand.forward);
+      await settle();
+      expect(eng.lastSeek, const Duration(seconds: 40));
+      eng.rem.add(RemoteCommand.rewind);
+      await settle();
+      expect(eng.lastSeek, const Duration(seconds: 30));
+
+      eng.rem.add(RemoteCommand.pause);
+      await settle();
+      expect(sub.read().status, PlayerStatus.paused);
+      eng.rem.add(RemoteCommand.play);
+      await settle();
+      expect(sub.read().status, PlayerStatus.playing);
+    });
+
+    test(
+        'OneListen: pausar desde la notificación avisa al servidor y continuar vuelve a pedir permiso',
+        () async {
+      final repo = FakePlayback();
+      final eng = FakeEngine();
+      final p = post();
+      final c = make(repo, eng);
+      final sub = c.listen(playerControllerProvider(p), (_, __) {});
+      await c.read(playerControllerProvider(p).notifier).toggle();
+
+      eng.rem.add(RemoteCommand.pause);
+      await settle();
+      expect(sub.read().status, PlayerStatus.paused);
+      expect(repo.calls, contains('pause'));
+
+      eng.rem.add(RemoteCommand.forward); // no hay saltos en OneListen
+      await settle();
+      expect(eng.lastSeek, isNull);
+
+      eng.rem.add(RemoteCommand.play);
+      await settle();
+      expect(sub.read().status, PlayerStatus.playing);
+      expect(repo.calls.where((x) => x == 'play').length, 2);
+    });
+
+    test(
+        'mientras suena el controlador sigue vivo sin nadie mirándolo; en pausa se libera',
+        () async {
+      final repo = FakePlayback()..one = false;
+      final eng = FakeEngine();
+      final p = post(one: false);
+      final c = make(repo, eng);
+      final sub = c.listen(playerControllerProvider(p), (_, __) {});
+      await c.read(playerControllerProvider(p).notifier).toggle();
+      sub.close(); // se sale de la pantalla
+      await settle();
+      expect(eng.disposed, isFalse);
+      expect(c.read(playerControllerProvider(p)).status, PlayerStatus.playing);
+
+      await c.read(playerControllerProvider(p).notifier).pause();
+      await settle();
+      await settle();
+      expect(eng.disposed, isTrue);
     });
   });
 

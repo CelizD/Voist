@@ -89,6 +89,14 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [ ] Limitaciones: el ranking es una heurística simple sobre 300 candidatos recientes (sin personalización por intereses ni tabla de tendencias); no hay feed en tiempo real ni indicador de «nuevos»; el feed no precarga audio (a propósito, por OneListen)
 - [ ] Nota: no pude releer las páginas de F07 del Plan Maestro (el PDF ya no está en el entorno); el diseño sigue lo ya documentado (silencio en el feed, sin precarga, visibilidad única). Conviene revisarlo contra el plan.
 
+## Audio en segundo plano (cliente)
+
+- [x] `VoistAudioHandler` (audio_service) es el dueño único del reproductor: notificación de medios y pantalla de bloqueo con título/autor; `BackgroundAudioEngine` toma y suelta ese reproductor (solo el dueño recibe eventos).
+- [x] Los botones del sistema (notificación, bloqueo, auriculares) no tocan el reproductor: llegan al `PlayerController` como `RemoteCommand`. Así continuar un OneListen vuelve a pedir permiso al servidor y no se salta la sesión. OneListen solo muestra reproducir/pausar (sin ±10 s, sin barra); los ilimitados añaden ±10 s.
+- [x] Mientras suena o carga, el controlador queda vivo (`keepAlive`) aunque se salga de la pantalla; al pausar, terminar o fallar se libera y se apaga la notificación.
+- [x] Config nativa: permisos y servicio `mediaPlayback` + `MediaButtonReceiver` en Android, `MainActivity` → `AudioServiceActivity`, `UIBackgroundModes: audio` en iOS.
+- [ ] Pendiente: **no está verificado en dispositivo** (no hay Android SDK/Xcode en el entorno; el CI solo ejecuta format/analyze/test). Falta pedir el permiso de notificaciones en Android 13+ en tiempo de ejecución, y probar HLS, Bluetooth y llamadas en un teléfono real.
+
 ## F08 Me gusta y respuestas de voz
 - [x] `POST/DELETE /v1/posts/:id/like`: idempotente y seguro con dobles toques simultáneos (20 likes en paralelo cuentan 1); el contador solo cambia cuando el like se crea o se quita de verdad; solo sobre lo que se puede ver (privado, bloqueos y borrados → 404)
 - [x] `GET /v1/users/me/likes` (paginado, solo lo aún visible) y `viewer.liked` en el detalle y en los feeds
