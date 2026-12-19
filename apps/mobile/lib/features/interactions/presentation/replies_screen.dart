@@ -713,8 +713,11 @@ class VoiceComposer extends ConsumerStatefulWidget {
     required this.max,
     required this.hint,
     required this.submit,
+    this.onRecording,
   });
 
+  /// Avisa cuando empieza (`true`) o termina (`false`) la grabación; el chat lo usa para el «grabando…».
+  final void Function(bool recording)? onRecording;
   final String purpose;
   final Duration max;
   final String hint;
@@ -743,6 +746,7 @@ class _VoiceComposerState extends ConsumerState<VoiceComposer> {
       }
       final path = await ref.read(recordingPathProvider)();
       await _rec.start(path);
+      widget.onRecording?.call(true);
       setState(() {
         _stage = _Stage.recording;
         _elapsed = Duration.zero;
@@ -765,6 +769,7 @@ class _VoiceComposerState extends ConsumerState<VoiceComposer> {
 
   Future<void> _stop() async {
     _timer?.cancel();
+    widget.onRecording?.call(false);
     final p = await _rec.stop();
     if (!mounted) return;
     setState(() {
@@ -798,7 +803,10 @@ class _VoiceComposerState extends ConsumerState<VoiceComposer> {
   @override
   void dispose() {
     _timer?.cancel();
-    if (_stage == _Stage.recording) unawaited(_rec.cancel());
+    if (_stage == _Stage.recording) {
+      widget.onRecording?.call(false);
+      unawaited(_rec.cancel());
+    }
     super.dispose();
   }
 

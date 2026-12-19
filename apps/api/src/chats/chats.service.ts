@@ -5,6 +5,7 @@ import { Prisma, ProcessingStatus, RequestStatus } from '@prisma/client';
 import { StorageService } from '../audio/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { RealtimeService } from './realtime.service';
 
 const USER_SELECT = { id: true, username: true, displayName: true } satisfies Prisma.UserSelect;
 const MESSAGE_URL_TTL_S = 300;
@@ -34,7 +35,24 @@ export class ChatsService {
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly notifications: NotificationsService,
-  ) {}
+    private readonly realtime: RealtimeService,
+  ) {
+    // «Grabando…» solo entre quienes pueden verse: miembros, sin bloqueo y sin revelar actividad en solicitudes sin aceptar.
+    this.realtime.setRecordingGate(async (userId, conversationId) => {
+      const c = await this.prisma.conversation.findFirst({ where: { id: conversationId, OR: [{ userAId: userId }, { userBId: userId }] } });
+      if (!c) return null;
+      if (c.requestStatus !== 'NONE' && c.requesterId !== userId) return null; // quien recibe una solicitud no avisa de nada
+      const other = this.other(c, userId);
+      if (await this.isBlocked(userId, other)) return null;
+      const alive = await this.prisma.user.count({ where: { id: other, deletedAt: null } });
+      return alive ? other : null;
+    });
+  }
+
+  /** ¿Se puede informar de entrega/escucha al remitente? No mientras la solicitud siga sin aceptar (no debe saber si la oyeron). */
+  private reveals(c: { requestStatus: RequestStatus; requesterId: string | null }, senderId: string) {
+    return c.requestStatus === 'NONE' || c.requesterId !== senderId;
+  }
 
   private pair(a: string, b: string) {
     return a < b ? { userAId: a, userBId: b } : { userAId: b, userBId: a };
@@ -178,6 +196,11 @@ export class ChatsService {
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: take + 1,
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
+    // Quien abre la conversación ya tiene los mensajes en su dispositivo: quedan «entregados».
+    if (this.reveals(c, this.other(c, userId))) {
+      const marked = await this.prisma.message.updateMany({ where: { conversationId, senderId: { not: userId }, deliveredAt: null, deletedAt: null }, data: { deliveredAt: new Date() } });
+      if (marked.count > 0) this.realtime.emit(this.other(c, userId), { type: 'delivered', conversationId });
+    }
     const items = rows.slice(0, take).map((m) => this.view(m, userId));
     return { items, nextCursor: rows.length > take ? items[items.length - 1].id : null, state: chatState(c, userId) };
   }
@@ -226,10 +249,18 @@ export class ChatsService {
         });
         return m;
       });
+      const after = nextRequest ? { ...c, ...nextRequest } : c;
+      // Si quien recibe tiene la app abierta, el mensaje llega ya: queda entregado (salvo solicitudes: no se revela).
+      let delivered = msg;
+      if (this.realtime.isOnline(otherId) && this.reveals(after, userId)) {
+        delivered = await this.prisma.message.update({ where: { id: msg.id }, data: { deliveredAt: new Date() } });
+      }
+      this.realtime.emit(otherId, { type: 'message', conversationId });
+      this.realtime.emit(userId, { type: 'message', conversationId }); // otros dispositivos de quien envía
       // Una solicitud no hace sonar el móvil de quien no la ha aceptado (evita el spam); se ve en su bandeja de solicitudes.
       const stillRequest = (nextRequest ?? c).requestStatus !== 'NONE';
       if (!stillRequest) await this.notifications.pushMessage(otherId, userId, conversationId);
-      return { ...this.view(msg, userId), state: chatState(nextRequest ? { ...c, ...nextRequest } : c, userId) };
+      return { ...this.view(delivered, userId), state: chatState(after, userId) };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new BadRequestException('Ese audio ya se envió');
@@ -244,6 +275,7 @@ export class ChatsService {
     if (c.requestStatus === 'NONE') return { state: 'ACTIVE' as ChatState }; // idempotente
     if (c.requesterId === userId) throw new ForbiddenException('No puedes aceptar tu propia solicitud');
     await this.prisma.conversation.update({ where: { id: conversationId }, data: { requestStatus: 'NONE', requesterId: null } });
+    if (c.requesterId) this.realtime.emit(c.requesterId, { type: 'conversation', conversationId });
     return { state: 'ACTIVE' as ChatState };
   }
 
@@ -278,6 +310,11 @@ export class ChatsService {
     if (!m) throw new NotFoundException('Mensaje no encontrado');
     const c = await this.mine(userId, m.conversationId).catch(() => null);
     if (!c || (await this.isBlocked(userId, this.other(c, userId)))) throw new NotFoundException('Mensaje no encontrado');
+    if (m.senderId !== userId && !m.playedAt && this.reveals(m.conversation, m.senderId)) {
+      const now = new Date();
+      await this.prisma.message.update({ where: { id: m.id }, data: { playedAt: now, deliveredAt: m.deliveredAt ?? now } });
+      this.realtime.emit(m.senderId, { type: 'played', conversationId: m.conversationId, messageId: m.id });
+    }
     return {
       durationMs: m.durationMs,
       url: await this.storage.presignGet(m.audioKey, MESSAGE_URL_TTL_S),
@@ -285,7 +322,12 @@ export class ChatsService {
     };
   }
 
-  private view(m: { id: string; conversationId: string; senderId: string; durationMs: number; waveform: unknown; createdAt: Date }, me: string) {
-    return { id: m.id, conversationId: m.conversationId, mine: m.senderId === me, durationMs: m.durationMs, waveform: m.waveform, createdAt: m.createdAt };
+  private view(m: { id: string; conversationId: string; senderId: string; durationMs: number; waveform: unknown; createdAt: Date; deliveredAt: Date | null; playedAt: Date | null }, me: string) {
+    const mine = m.senderId === me;
+    return {
+      id: m.id, conversationId: m.conversationId, mine, durationMs: m.durationMs, waveform: m.waveform, createdAt: m.createdAt,
+      // Mis mensajes: enviado → entregado → escuchado. De los que recibo: si ya los oí.
+      ...(mine ? { status: m.playedAt ? 'LISTENED' : m.deliveredAt ? 'DELIVERED' : 'SENT' } : { listened: !!m.playedAt }),
+    };
   }
 }

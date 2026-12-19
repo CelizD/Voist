@@ -156,6 +156,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         purpose: 'MESSAGE',
         max: maxMessage,
         hint: 'Toca para grabar tu mensaje (máx. 5 min)',
+        onRecording: (on) => ref
+            .read(chatRealtimeProvider)
+            .sendRecording(widget.conversationId, on),
         submit: (assetId) async {
           await ref
               .read(chatsRepositoryProvider)
@@ -246,7 +249,18 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
       Future.microtask(_markRead);
     }
     return Scaffold(
-      appBar: AppBar(title: Text(widget.partner?.name ?? 'Chat')),
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(widget.partner?.name ?? 'Chat'),
+            if (ref.watch(partnerRecordingProvider(id)))
+              Text('grabando…',
+                  key: const Key('chat-recording'),
+                  style: Theme.of(context).textTheme.bodySmall),
+          ],
+        ),
+      ),
       floatingActionButton: FloatingActionButton.extended(
         key: const Key('chat-compose'),
         icon: const Icon(Icons.mic),
@@ -308,6 +322,34 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 }
 
+/// ✓ enviado · ✓✓ entregado · «Escuchado» (solo en mis mensajes).
+class _StatusMark extends StatelessWidget {
+  const _StatusMark(this.status, {super.key});
+
+  final String status;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.bodySmall;
+    final text = switch (status) {
+      'LISTENED' => 'Escuchado',
+      'DELIVERED' => '✓✓',
+      _ => '✓',
+    };
+    return Padding(
+      padding: const EdgeInsets.only(left: 6),
+      child: Semantics(
+        label: switch (status) {
+          'LISTENED' => 'Escuchado',
+          'DELIVERED' => 'Entregado',
+          _ => 'Enviado',
+        },
+        child: Text(text, style: style),
+      ),
+    );
+  }
+}
+
 class _Bubble extends ConsumerWidget {
   const _Bubble({super.key, required this.message, required this.onDelete});
 
@@ -344,6 +386,8 @@ class _Bubble extends ConsumerWidget {
                   children: [
                     Text(timeAgo(m.createdAt),
                         style: Theme.of(context).textTheme.bodySmall),
+                    if (m.mine)
+                      _StatusMark(m.status, key: Key('msg-status-${m.id}')),
                     if (!m.mine)
                       ReportButton(
                           key: Key('msg-report-${m.id}'),

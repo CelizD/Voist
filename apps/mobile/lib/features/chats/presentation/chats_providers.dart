@@ -2,6 +2,10 @@ import 'dart:async';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/config/config.dart';
+import '../../../core/providers/providers.dart';
+import '../../auth/presentation/auth_controller.dart';
+import '../data/chat_realtime.dart';
 import '../data/chats_repository_impl.dart';
 import '../domain/chats.dart';
 
@@ -102,3 +106,56 @@ class MessagesController
     }
   }
 }
+
+/// Conexión en vivo del chat: solo existe con sesión iniciada. Si se cae, la app sigue con el sondeo.
+final chatRealtimeProvider = Provider<ChatRealtime>((ref) {
+  final user = ref.watch(authControllerProvider).valueOrNull;
+  if (user == null) return NoChatRealtime();
+  final rt = WsChatRealtime(
+    baseUrl: apiBaseUrl,
+    readToken: () async =>
+        (await ref.read(tokenStorageProvider).read())?.access,
+    // Una llamada autenticada renueva el token caducado (el interceptor de Dio lo hace solo).
+    refreshSession: () async {
+      await ref.read(dioProvider).get<dynamic>('/conversations/unread-count');
+    },
+  );
+  ref.onDispose(rt.dispose);
+  return rt;
+});
+
+/// Quién está grabando ahora, por conversación (se apaga solo a los 6 s sin señal).
+final partnerRecordingProvider =
+    StateProvider.autoDispose.family<bool, String>((ref, id) => false);
+
+/// Traduce los eventos en vivo a refrescos de lo que esté en pantalla. Se observa desde el shell.
+final chatRealtimeBinderProvider = Provider<void>((ref) {
+  final timers = <String, Timer>{};
+  final sub = ref.watch(chatRealtimeProvider).events.listen((e) {
+    if (e.changesData) {
+      ref.invalidate(chatUnreadProvider);
+      ref.invalidate(conversationsProvider);
+      ref.invalidate(chatRequestsProvider);
+      final id = e.conversationId;
+      if (id != null) {
+        // refresh() conserva lo ya cargado; no se recrea el controlador.
+        ref.read(messagesProvider(id).notifier).refresh();
+      }
+    } else if (e.type == 'recording' && e.conversationId != null) {
+      final id = e.conversationId!;
+      timers.remove(id)?.cancel();
+      ref.read(partnerRecordingProvider(id).notifier).state = e.on;
+      if (e.on) {
+        timers[id] = Timer(const Duration(seconds: 6), () {
+          ref.read(partnerRecordingProvider(id).notifier).state = false;
+        });
+      }
+    }
+  });
+  ref.onDispose(() {
+    sub.cancel();
+    for (final t in timers.values) {
+      t.cancel();
+    }
+  });
+});

@@ -18,6 +18,8 @@ const { OIDC_VERIFIERS, OidcVerifier } = require('../src/auth/oidc.verifier');
 const { StorageService } = require('../src/audio/storage.service');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { NotificationsService } = require('../src/notifications/notifications.service');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const WebSocketClient = require('ws');
 
 describe('Voist API (e2e, PostgreSQL real)', () => {
   let app: INestApplication;
@@ -1844,6 +1846,143 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
           expect(fcm).toHaveBeenCalledTimes(1);
         } finally { svc.push = realPush; }
       });
+    });
+  });
+  describe('chats en tiempo real y estados (F09.05-07)', () => {
+    type Client = { ws: any; events: any[]; wait: (pred: (e: any) => boolean, ms?: number) => Promise<any>; close: () => void };
+    const open: Client[] = [];
+    let base = '';
+    let ip = 0;
+    const connect = (as: string | null, token = as ? tokens[as] : 'basura'): Promise<Client> => new Promise((resolve, reject) => {
+      const ws = new WebSocketClient(`${base}/v1/chats/ws?access_token=${token}`);
+      const events: any[] = [];
+      const waiters: { pred: (e: any) => boolean; res: (e: any) => void }[] = [];
+      ws.on('message', (d: Buffer) => {
+        const e = JSON.parse(d.toString());
+        events.push(e);
+        for (const w of [...waiters]) if (w.pred(e)) { waiters.splice(waiters.indexOf(w), 1); w.res(e); }
+      });
+      const c: Client = {
+        ws, events, close: () => ws.close(),
+        wait: (pred, ms = 2000) => new Promise((res, rej) => {
+          const hit = events.find(pred);
+          if (hit) return res(hit);
+          const t = setTimeout(() => rej(new Error(`sin evento a tiempo; llegaron: ${JSON.stringify(events)}`)), ms);
+          waiters.push({ pred, res: (e) => { clearTimeout(t); res(e); } });
+        }),
+      };
+      open.push(c);
+      ws.on('open', () => c.wait((e) => e.type === 'ready').then(() => resolve(c), reject));
+      ws.on('unexpected-response', (_req: unknown, res: { statusCode: number }) => reject(new Error(`HTTP ${res.statusCode}`)));
+      ws.on('error', reject);
+    });
+    // Un evento que NO debe llegar: se espera un poco y se comprueba.
+    const quiet = async (c: Client, pred: (e: any) => boolean, ms = 250) => { await new Promise((r) => setTimeout(r, ms)); expect(c.events.filter(pred)).toEqual([]); };
+    const openConv = async (as: string, to: string) => (await api().post('/v1/conversations').set(auth(as)).send({ username: to }).expect(200)).body;
+    const say = async (as: string, conv: string) => {
+      const a = await asset(ids[as], { purpose: 'MESSAGE', durationMs: 3000 });
+      return (await api().post(`/v1/conversations/${conv}/messages`).set(auth(as)).set('X-Forwarded-For', `10.7.0.${++ip}`).send({ assetId: a.id }).expect(201)).body;
+    };
+    const msgs = async (as: string, conv: string) => (await api().get(`/v1/conversations/${conv}/messages`).set(auth(as)).expect(200)).body;
+
+    beforeAll(async () => {
+      for (const u of ['berto', 'cleo', 'dario', 'elsa']) await seedUser(u);
+      app.getHttpAdapter().getInstance().set('trust proxy', true);
+      await app.listen(0);
+      base = (await app.getUrl()).replace('http', 'ws').replace('[::1]', 'localhost');
+      await db.follow.create({ data: { followerId: ids.cleo, followingId: ids.berto, status: 'ACCEPTED' } });
+      await db.follow.create({ data: { followerId: ids.berto, followingId: ids.cleo, status: 'ACCEPTED' } });
+    });
+    afterEach(() => { for (const c of open.splice(0)) c.close(); });
+
+    it('exige un token válido y no hay más conexiones que las permitidas', async () => {
+      await expect(connect(null)).rejects.toThrow(/401/);
+      await expect(connect(null, '')).rejects.toThrow(/401/);
+      for (let i = 0; i < 5; i++) await connect('berto');
+      await expect(connect('berto')).rejects.toThrow(/429/);
+      await connect('cleo'); // el tope es por persona
+    });
+
+    it('un mensaje nuevo avisa a ambos lados y queda entregado si la otra parte está conectada', async () => {
+      const c = await openConv('berto', 'cleo');
+      const cleo = await connect('cleo');
+      const berto = await connect('berto');
+      const m = await say('berto', c.id);
+      await cleo.wait((e) => e.type === 'message' && e.conversationId === c.id);
+      await berto.wait((e) => e.type === 'message' && e.conversationId === c.id); // otros dispositivos de quien envía
+      expect(m.status).toBe('DELIVERED'); // cleo tenía la app abierta
+      expect(await db.message.findUniqueOrThrow({ where: { id: m.id } })).toMatchObject({ playedAt: null });
+      expect((await db.message.findUniqueOrThrow({ where: { id: m.id } })).deliveredAt).not.toBeNull();
+    });
+
+    it('sin conexión queda «enviado»; al abrir la conversación pasa a «entregado» y se avisa; oírlo lo deja «escuchado»', async () => {
+      const c = await openConv('berto', 'cleo');
+      const berto = await connect('berto');
+      const m = await say('berto', c.id); // cleo no está conectada
+      expect(m.status).toBe('SENT');
+      expect((await msgs('berto', c.id)).items.find((x: any) => x.id === m.id)).toMatchObject({ mine: true, status: 'SENT' });
+      const seen = (await msgs('cleo', c.id)).items.find((x: any) => x.id === m.id);
+      expect(seen).toMatchObject({ mine: false, listened: false });
+      await berto.wait((e) => e.type === 'delivered' && e.conversationId === c.id);
+      expect((await msgs('berto', c.id)).items.find((x: any) => x.id === m.id).status).toBe('DELIVERED');
+      await api().post(`/v1/messages/${m.id}/play`).set(auth('cleo')).expect(200);
+      const played = await berto.wait((e) => e.type === 'played' && e.messageId === m.id);
+      expect(played.conversationId).toBe(c.id);
+      expect((await msgs('berto', c.id)).items.find((x: any) => x.id === m.id).status).toBe('LISTENED');
+      expect((await msgs('cleo', c.id)).items.find((x: any) => x.id === m.id).listened).toBe(true);
+      // Oírlo uno mismo no cambia nada de lo suyo.
+      await api().post(`/v1/messages/${m.id}/play`).set(auth('berto')).expect(200);
+      expect((await db.message.findUniqueOrThrow({ where: { id: m.id } })).playedAt).not.toBeNull();
+    });
+
+    it('«grabando…» llega solo a la otra parte, solo en conversaciones propias y sin bloqueo', async () => {
+      const c = await openConv('berto', 'cleo');
+      const cleo = await connect('cleo');
+      const berto = await connect('berto');
+      const elsa = await connect('elsa');
+      berto.ws.send(JSON.stringify({ type: 'recording', conversationId: c.id, on: true }));
+      const e = await cleo.wait((x) => x.type === 'recording');
+      expect(e).toEqual({ type: 'recording', conversationId: c.id, userId: ids.berto, on: true });
+      berto.ws.send(JSON.stringify({ type: 'recording', conversationId: c.id, on: false }));
+      await cleo.wait((x) => x.type === 'recording' && x.on === false);
+      await quiet(berto, (x) => x.type === 'recording'); // no se avisa a quien graba
+      // Una conversación ajena no sirve para espiar ni molestar.
+      elsa.ws.send(JSON.stringify({ type: 'recording', conversationId: c.id, on: true }));
+      await quiet(cleo, (x) => x.type === 'recording' && x.userId === ids.elsa);
+      await quiet(berto, (x) => x.type === 'recording' && x.userId === ids.elsa);
+      // Basura y tipos desconocidos se ignoran sin cerrar la conexión.
+      berto.ws.send('no es json'); berto.ws.send(JSON.stringify({ type: 'otra', x: 1 })); berto.ws.send(JSON.stringify({ type: 'recording', conversationId: 5, on: 'sí' }));
+      await new Promise((r) => setTimeout(r, 150));
+      expect(cleo.events.filter((y) => y.type === 'recording')).toHaveLength(2); // solo los dos de antes
+      expect(berto.ws.readyState).toBe(1);
+      // Con un bloqueo, nada.
+      await db.block.create({ data: { blockerId: ids.cleo, blockedId: ids.berto } });
+      const before = cleo.events.length;
+      berto.ws.send(JSON.stringify({ type: 'recording', conversationId: c.id, on: true }));
+      await new Promise((r) => setTimeout(r, 250));
+      expect(cleo.events.length).toBe(before);
+      await db.block.deleteMany({ where: { blockerId: ids.cleo, blockedId: ids.berto } });
+    });
+
+    it('solicitudes: no se revela entrega, escucha ni «grabando» a quien escribió, y al aceptar se le avisa', async () => {
+      const c = await openConv('dario', 'elsa'); // elsa no sigue a dario → solicitud
+      const dario = await connect('dario');
+      const elsa = await connect('elsa');
+      const m = await say('dario', c.id);
+      await elsa.wait((e) => e.type === 'message' && e.conversationId === c.id); // se entera de que hay algo…
+      expect(m.status).toBe('SENT'); // …aunque esté conectada: no se marca entregado
+      await msgs('elsa', c.id); // la abre para decidir
+      await api().post(`/v1/messages/${m.id}/play`).set(auth('elsa')).expect(200); // y lo oye
+      await quiet(dario, (e) => e.type === 'delivered' || e.type === 'played');
+      expect((await msgs('dario', c.id)).items.find((x: any) => x.id === m.id).status).toBe('SENT');
+      elsa.ws.send(JSON.stringify({ type: 'recording', conversationId: c.id, on: true }));
+      await quiet(dario, (e) => e.type === 'recording');
+      await api().post(`/v1/conversations/${c.id}/accept`).set(auth('elsa')).expect(200);
+      await dario.wait((e) => e.type === 'conversation' && e.conversationId === c.id);
+      // Quien escribió sí puede avisar de que graba, también durante la solicitud.
+      elsa.events.length = 0;
+      dario.ws.send(JSON.stringify({ type: 'recording', conversationId: c.id, on: true }));
+      await elsa.wait((e) => e.type === 'recording');
     });
   });
 });

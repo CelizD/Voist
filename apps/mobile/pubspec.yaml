@@ -24,11 +24,13 @@ dependencies:
   google_sign_in: ^7.2.0
   sign_in_with_apple: ^8.2.0
   sentry: ^10.9.0
+  web_socket_channel: ^3.0.3
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
+  stream_channel: ^2.1.4
 
 flutter:
   uses-material-design: true

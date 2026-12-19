@@ -79,6 +79,8 @@ class ChatMessage {
     required this.durationMs,
     required this.waveform,
     required this.createdAt,
+    this.status = 'SENT',
+    this.listened = false,
   });
 
   factory ChatMessage.fromJson(Map<String, dynamic> j) => ChatMessage(
@@ -90,10 +92,18 @@ class ChatMessage {
             .toList(),
         createdAt: DateTime.tryParse(j['createdAt'] as String? ?? '') ??
             DateTime.fromMillisecondsSinceEpoch(0),
+        status: j['status'] as String? ?? 'SENT',
+        listened: j['listened'] as bool? ?? false,
       );
 
   final String id;
   final bool mine;
+
+  /// De mis mensajes: `SENT`, `DELIVERED` o `LISTENED`.
+  final String status;
+
+  /// De los que recibo: si ya los oí.
+  final bool listened;
   final int durationMs;
   final List<int> waveform;
   final DateTime createdAt;

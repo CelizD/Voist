@@ -459,6 +459,8 @@ model Message {
   durationMs     Int
   waveform       Json?
   createdAt      DateTime     @default(now())
+  deliveredAt    DateTime? // llegó al dispositivo de quien lo recibe
+  playedAt       DateTime? // quien lo recibe lo escuchó
   deletedAt      DateTime?
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
   sender         User         @relation(fields: [senderId], references: [id], onDelete: Cascade)

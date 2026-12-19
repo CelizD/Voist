@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -11,7 +12,9 @@ import 'package:voist/features/feed/data/feed_repository.dart';
 import 'package:voist/features/auth/data/auth_repository_impl.dart';
 import 'package:voist/features/posts/data/posts_repository_impl.dart';
 import 'package:voist/features/chats/data/chats_repository_impl.dart';
+import 'package:voist/features/chats/data/chat_realtime.dart';
 import 'package:voist/features/chats/domain/chats.dart';
+import 'package:voist/features/chats/presentation/chats_providers.dart';
 import 'package:voist/features/chats/presentation/chats_screens.dart';
 import 'package:voist/features/playback/data/audio_engine.dart';
 import 'package:voist/features/posts/data/upload_service.dart';
@@ -22,7 +25,10 @@ import 'package:voist/features/recorder/data/recorder_service.dart';
 import 'player_test.dart' show FakeEngine;
 import 'support/fakes.dart';
 
-Map<String, dynamic> msg(String id, {bool mine = false, int ms = 4000}) => {
+Map<String, dynamic> msg(String id,
+        {bool mine = false, int ms = 4000, String? status}) =>
+    {
+      if (status != null) 'status': status,
       'id': id,
       'conversationId': 'c1',
       'mine': mine,
@@ -42,6 +48,21 @@ Map<String, dynamic> conv(String id, String user,
           : {'id': 'm', 'mine': mine, 'durationMs': 12000, 'createdAt': 'x'},
       'lastMessageAt': DateTime.now().toUtc().toIso8601String(),
     };
+
+class FakeRealtime implements ChatRealtime {
+  final ctrl = StreamController<ChatEvent>.broadcast();
+  final recording = <String>[];
+
+  @override
+  Stream<ChatEvent> get events => ctrl.stream;
+
+  @override
+  void sendRecording(String conversationId, bool on) =>
+      recording.add('$conversationId:$on');
+
+  @override
+  void dispose() => ctrl.close();
+}
 
 class FakeChats implements ChatsRepository {
   List<Map<String, dynamic>> convs = [];
@@ -228,21 +249,28 @@ void main() {
     late StubUpload upload;
     late FakeRecorder rec;
 
+    late FakeRealtime rt;
+
     Future<void> pumpChat(WidgetTester t, FakeChats repo) async {
+      rt = FakeRealtime();
       upload = StubUpload();
       rec = FakeRecorder();
       await t.pumpWidget(ProviderScope(
         overrides: [
           chatsRepositoryProvider.overrideWithValue(repo),
+          chatRealtimeProvider.overrideWithValue(rt),
           recorderServiceProvider.overrideWithValue(rec),
           recordingPathProvider.overrideWithValue(() async => '/tmp/m.m4a'),
           uploadServiceProvider.overrideWithValue(upload),
           audioEngineFactoryProvider.overrideWithValue(() => FakeEngine()),
         ],
-        child: const MaterialApp(
-            home: ChatScreen(
-                conversationId: 'c1',
-                partner: ChatPartner(id: 'u', username: 'bob'))),
+        child: Consumer(builder: (ctx, ref, _) {
+          ref.watch(chatRealtimeBinderProvider);
+          return const MaterialApp(
+              home: ChatScreen(
+                  conversationId: 'c1',
+                  partner: ChatPartner(id: 'u', username: 'bob')));
+        }),
       ));
       await t.pumpAndSettle();
       // El temporizador de refresco se corta al desmontar la pantalla.
@@ -258,6 +286,61 @@ void main() {
       expect(find.byKey(const Key('chat-empty')), findsOneWidget);
       expect(find.text('bob'), findsOneWidget);
       expect(r.calls, contains('read:c1'));
+    });
+
+    testWidgets('mis mensajes muestran enviado, entregado y escuchado',
+        (t) async {
+      final r = FakeChats()
+        ..messagesNewestFirst = [
+          msg('m3', mine: true, status: 'LISTENED'),
+          msg('m2', mine: true, status: 'DELIVERED'),
+          msg('m1', mine: true),
+        ];
+      await pumpChat(t, r);
+      Text mark(String id) => t.widget<Text>(find.descendant(
+          of: find.byKey(Key('msg-status-$id')), matching: find.byType(Text)));
+      expect(mark('m1').data, '✓');
+      expect(mark('m2').data, '✓✓');
+      expect(mark('m3').data, 'Escuchado');
+    });
+
+    testWidgets('un evento en vivo refresca la conversación', (t) async {
+      final r = FakeChats();
+      await pumpChat(t, r);
+      expect(find.byKey(const Key('msg-play-m9')), findsNothing);
+      r.messagesNewestFirst = [msg('m9')];
+      rt.ctrl.add(const ChatEvent('message', conversationId: 'c1'));
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('msg-play-m9')), findsOneWidget);
+    });
+
+    testWidgets('«grabando…» aparece y se apaga solo', (t) async {
+      await pumpChat(t, FakeChats());
+      expect(find.byKey(const Key('chat-recording')), findsNothing);
+      rt.ctrl.add(const ChatEvent('recording',
+          conversationId: 'c1', userId: 'u', on: true));
+      await t.pump();
+      await t.pump();
+      expect(find.byKey(const Key('chat-recording')), findsOneWidget);
+      await t.pump(const Duration(seconds: 7));
+      expect(find.byKey(const Key('chat-recording')), findsNothing);
+      // lo de otra conversación no cuenta
+      rt.ctrl.add(const ChatEvent('recording',
+          conversationId: 'otra', userId: 'u', on: true));
+      await t.pump();
+      expect(find.byKey(const Key('chat-recording')), findsNothing);
+    });
+
+    testWidgets('al grabar avisa «grabando» y al parar lo apaga', (t) async {
+      await pumpChat(t, FakeChats());
+      await t.tap(find.byKey(const Key('chat-compose')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('reply-record')));
+      await t.pump();
+      expect(rt.recording, ['c1:true']);
+      await t.tap(find.byKey(const Key('reply-stop')));
+      await t.pumpAndSettle();
+      expect(rt.recording, ['c1:true', 'c1:false']);
     });
 
     testWidgets('solo se puede borrar lo propio y tocar play pide la URL',

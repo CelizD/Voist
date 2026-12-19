@@ -12,6 +12,7 @@ class AppShell extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    ref.watch(chatRealtimeBinderProvider);
     final unread = ref.watch(chatUnreadProvider).valueOrNull ?? 0;
     return Scaffold(
       body: shell,
