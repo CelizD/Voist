@@ -7,12 +7,13 @@ import { AdminPageController } from './admin-page.controller';
 import { AppealsService } from './appeals.service';
 import { ModerationController, ReportsController, SanctionsController, SuspendedAppealsController } from './moderation.controller';
 import { ModerationService } from './moderation.service';
+import { PoliciesController, PoliciesPageController } from './policies.controller';
 import { ReportsService } from './reports.service';
 import { SanctionsService } from './sanctions.service';
 
 @Module({
   imports: [AuthModule, AudioModule, InteractionsModule, NotificationsModule],
-  controllers: [ReportsController, SanctionsController, SuspendedAppealsController, ModerationController, AdminPageController],
+  controllers: [PoliciesController, PoliciesPageController, ReportsController, SanctionsController, SuspendedAppealsController, ModerationController, AdminPageController],
   providers: [ReportsService, ModerationService, SanctionsService, AppealsService],
 })
 export class ModerationModule {}

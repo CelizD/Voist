@@ -106,10 +106,12 @@ void main() {
     await t.pump();
     await t.pump(const Duration(milliseconds: 400));
     expect(find.text('Crear cuenta con Google'), findsOneWidget);
+    await t.enterText(find.byKey(const Key('social-birth')), '17/05/1990');
     await t.tap(find.byKey(const Key('social-terms-accept')));
     await t.pumpAndSettle();
     expect(auth.socialCalls.length, 2);
     expect(auth.lastAcceptTerms, isTrue);
+    expect(auth.lastBirthDate, '1990-05-17');
     expect(find.text('Siguiendo'), findsOneWidget);
   });
 

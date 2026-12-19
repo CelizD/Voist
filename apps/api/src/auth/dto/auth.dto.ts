@@ -8,6 +8,9 @@ export class RegisterDto {
   @ApiProperty() @IsString() @MinLength(8) password!: string;
   @ApiProperty() @Equals(true, { message: 'Debes aceptar los términos y la política de privacidad' })
   acceptTerms!: boolean;
+  @ApiProperty({ example: '1995-04-23', description: 'Fecha de nacimiento (YYYY-MM-DD). Solo se usa para comprobar la edad mínima y proteger a menores.' })
+  @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'birthDate: formato YYYY-MM-DD' })
+  birthDate!: string;
 }
 
 export class LoginDto {
@@ -37,5 +40,7 @@ export class SocialLoginDto {
   @IsString() @Length(20, 4096) idToken!: string;
   @ApiProperty({ required: false, description: 'Obligatorio solo al crear una cuenta nueva' })
   @IsOptional() @IsBoolean() acceptTerms?: boolean;
+  @ApiProperty({ required: false, description: 'Obligatoria solo al crear una cuenta nueva (YYYY-MM-DD)' })
+  @IsOptional() @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: 'birthDate: formato YYYY-MM-DD' }) birthDate?: string;
   @ApiProperty({ required: false }) @IsOptional() @IsString() deviceId?: string;
 }

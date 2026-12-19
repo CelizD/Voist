@@ -107,6 +107,17 @@ class AppNotification {
           'PASSWORD_RESET' => 'Se cambió la contraseña de tu cuenta.',
           'SESSIONS_REVOKED' =>
             'Cerramos tus sesiones por actividad sospechosa. Vuelve a iniciar sesión.',
+          'SANCTION_WARNING' =>
+            'Recibiste una advertencia por incumplir las normas. Puedes apelarla.',
+          'CONTENT_REMOVED' =>
+            'Retiramos una de tus publicaciones por incumplir las normas. Puedes apelar.',
+          'CONTENT_HIDDEN' =>
+            'Ocultamos una de tus publicaciones mientras la revisamos.',
+          'CONTENT_RESTORED' =>
+            'Revisamos tu publicación y volvió a estar visible.',
+          'APPEAL_UPHELD' => 'Revisamos tu apelación y mantenemos la decisión.',
+          'APPEAL_OVERTURNED' =>
+            'Revisamos tu apelación y revocamos la sanción.',
           _ => 'Alerta de seguridad en tu cuenta',
         },
       NotificationKind.unknown => '$actor tiene novedades',

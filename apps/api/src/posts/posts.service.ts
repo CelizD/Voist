@@ -6,7 +6,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { postVisibleWhere } from './visibility';
 import { CreatePostDto, UpdatePostDto } from './dto/posts.dto';
-import { CATEGORIES, MAX_ECHO_MS, MAX_POSTS_PER_DAY, collectHashtags, collectMentions, normalizeTag } from './posts.util';
+import { CATEGORIES, MAX_ECHO_MS, MAX_POSTS_PER_DAY, MAX_POSTS_PER_DAY_NEW, NEW_ACCOUNT_DAYS, collectHashtags, collectMentions, normalizeTag } from './posts.util';
 
 const AUTHOR_SELECT = { id: true, username: true, displayName: true } satisfies Prisma.UserSelect;
 const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 20, 1), 50);
@@ -67,8 +67,11 @@ export class PostsService {
     const startOfDay = new Date();
     startOfDay.setUTCHours(0, 0, 0, 0);
     const today = await this.prisma.post.count({ where: { authorId, createdAt: { gte: startOfDay } } });
-    if (today >= MAX_POSTS_PER_DAY) {
-      throw new HttpException(`Límite de ${MAX_POSTS_PER_DAY} publicaciones por día`, HttpStatus.TOO_MANY_REQUESTS);
+    const since = (await this.prisma.user.findUnique({ where: { id: authorId }, select: { createdAt: true } }))?.createdAt;
+    const isNew = !!since && Date.now() - since.getTime() < NEW_ACCOUNT_DAYS * 86_400_000;
+    const cap = isNew ? MAX_POSTS_PER_DAY_NEW : MAX_POSTS_PER_DAY;
+    if (today >= cap) {
+      throw new HttpException(`Límite de ${cap} publicaciones por día${isNew ? ' en cuentas nuevas' : ''}`, HttpStatus.TOO_MANY_REQUESTS);
     }
     try {
       const post = await this.prisma.post.create({

@@ -57,11 +57,31 @@ async function list(status) {
   try {
     const sel = $('select', { onchange: () => list(sel.value) }, ...[['OPEN', 'Abiertas'], ['ACTIONED', 'Con acción'], ['DISMISSED', 'Descartadas']].map(([v, l]) => { const o = $('option', { value: v }, l); if (v === status) o.selected = true; return o; }));
     const data = await api('/admin/reports?status=' + status + '&limit=50');
-    app.replaceChildren($('div', { class: 'row' }, sel), ...(data.items.length ? data.items.map((r) =>
+    app.replaceChildren($('div', { class: 'row' }, sel, ...(['ADMIN', 'SUPERADMIN'].includes(me.role) ? [$('button', { class: 'sec', onclick: () => appeals() }, 'Apelaciones')] : [])), ...(data.items.length ? data.items.map((r) =>
       $('div', { class: 'card click', onclick: () => detail(r.id, status) },
-        $('div', { class: 'row' }, $('b', {}, r.targetType + ' · ' + r.reason), $('span', { class: 'tag' }, r.openReportsOnTarget + ' abiertas sobre lo mismo')),
+        $('div', { class: 'row' }, $('b', {}, r.targetType + ' · ' + r.reason), $('span', { class: 'tag' }, r.severity), $('span', { class: 'tag' }, r.openReportsOnTarget + ' abiertas sobre lo mismo'), ...(r.overdue ? [$('span', { class: 'tag err' }, 'plazo vencido')] : [])),
         $('div', { class: 'muted' }, 'Denuncia de @' + r.reporter + ' · ' + when(r.createdAt) + (r.owner ? ' · autor @' + r.owner.username : '')))) : [$('p', { class: 'muted' }, 'No hay denuncias.')]));
   } catch (e) { app.replaceChildren($('p', { class: 'err' }, e.message)); }
+}
+async function appeals() {
+  app.replaceChildren($('p', { class: 'muted' }, 'Cargando…'));
+  try {
+    const data = await api('/admin/appeals?status=OPEN&limit=50');
+    const msg = $('p', {});
+    const decide = (a, decision, label, cls) => $('button', { class: cls, onclick: async (ev) => {
+      const note = prompt(label + ': nota para la persona (opcional)');
+      if (note === null) return;
+      ev.target.disabled = true;
+      try { await api('/admin/appeals/' + a.id + '/resolve', { method: 'POST', body: { decision, note: note || undefined } }); appeals(); }
+      catch (e) { msg.className = 'err'; msg.textContent = e.message; ev.target.disabled = false; }
+    } }, label);
+    app.replaceChildren($('button', { class: 'sec', onclick: () => list('OPEN') }, '← Volver'), msg,
+      ...(data.items.length ? data.items.map((a) => $('div', { class: 'card' },
+        $('div', { class: 'row' }, $('b', {}, '@' + (a.user.username || '?')), $('span', { class: 'tag' }, a.sanction.type), $('span', { class: 'muted' }, when(a.createdAt))),
+        $('div', { class: 'muted' }, 'Sanción: ' + a.sanction.reason),
+        $('p', {}, a.message),
+        $('div', { class: 'row' }, decide(a, 'OVERTURNED', 'Revocar sanción', 'sec'), decide(a, 'UPHELD', 'Mantener', 'bad')))) : [$('p', { class: 'muted' }, 'No hay apelaciones abiertas.')]));
+  } catch (e) { app.replaceChildren($('button', { class: 'sec', onclick: () => list('OPEN') }, '← Volver'), $('p', { class: 'err' }, e.message)); }
 }
 async function detail(id, back) {
   app.replaceChildren($('p', { class: 'muted' }, 'Cargando…'));
@@ -70,13 +90,15 @@ async function detail(id, back) {
     const t = d.target, r = d.report, isAdmin = ['ADMIN', 'SUPERADMIN'].includes(me.role);
     const note = $('textarea', { rows: '2', placeholder: 'Nota (opcional)', style: 'width:100%;box-sizing:border-box' });
     const msg = $('p', {});
-    const act = (action, label, cls) => $('button', { class: cls || '', onclick: async (ev) => {
+    const act = (action, label, cls, askDays) => $('button', { class: cls || '', onclick: async (ev) => {
       if (!confirm(label + '?')) return;
+      let days;
+      if (askDays) { const v = prompt('¿Cuántos días? (vacío = indefinida hasta que un administrador la levante)'); if (v === null) return; if (v.trim()) days = parseInt(v, 10); }
       ev.target.disabled = true;
-      try { await api('/admin/reports/' + id + '/resolve', { method: 'POST', body: { action, note: note.value || undefined } }); list(back); }
+      try { await api('/admin/reports/' + id + '/resolve', { method: 'POST', body: { action, note: note.value || undefined, days } }); list(back); }
       catch (e) { msg.className = 'err'; msg.textContent = e.message; ev.target.disabled = false; }
     } }, label);
-    const lines = [['Tipo', t.type], ['Motivo', r.reason], ['Detalle', r.details || '—'], ['Denunciante', '@' + r.reporter], ['Fecha', when(r.createdAt)]];
+    const lines = [['Tipo', t.type], ['Motivo', r.reason], ['Detalle', r.details || '—'], ['Denunciante', '@' + r.reporter], ['Fecha', when(r.createdAt)], ['Severidad', r.severity + (r.dueAt ? ' · revisar antes de ' + when(r.dueAt) : '')]];
     if (t.title) lines.push(['Título', t.title]); if (t.description) lines.push(['Descripción', t.description]); if (t.username) lines.push(['Usuario', '@' + t.username + (t.bio ? ' — ' + t.bio : '')]);
     if (t.removed) lines.push(['Estado', 'ya retirado']); if (!t.exists) lines.push(['Estado', 'ya no existe']);
     if (d.owner) lines.push(['Autor', '@' + d.owner.username + ' (' + d.owner.role + ')' + (d.owner.suspendedAt ? ' · SUSPENDIDO' : '')]);
@@ -93,7 +115,7 @@ async function detail(id, back) {
             catch (e) { msg.className = 'err'; msg.textContent = e.message; ev.target.disabled = false; }
           } }, 'Oír el mensaje (queda auditado)')] : [])),
       ...(d.others.length ? [$('h3', {}, 'Otras denuncias de lo mismo'), ...d.others.map((o) => $('div', { class: 'card' }, $('b', {}, o.reason), ' · @' + o.reporter + ' · ' + o.status + ' · ' + when(o.createdAt) + (o.details ? ' — ' + o.details : '')))] : []),
-      ...(r.status === 'OPEN' ? [note, $('div', { class: 'row' }, act('DISMISS', 'Descartar', 'sec'), ...(t.type !== 'USER' ? [act('REMOVE_CONTENT', 'Retirar contenido', 'bad')] : []), ...(isAdmin ? [act('SUSPEND_USER', 'Suspender cuenta', 'bad')] : [])), msg]
+      ...(r.status === 'OPEN' ? [note, $('div', { class: 'row' }, act('DISMISS', 'Descartar', 'sec'), ...(t.type !== 'USER' ? [act('REMOVE_CONTENT', 'Retirar contenido', 'bad')] : []), act('WARN_USER', 'Advertir', 'sec'), ...(isAdmin ? [act('SUSPEND_USER', 'Suspender cuenta', 'bad', true), act('BAN_USER', 'Dar de baja', 'bad')] : [])), msg]
         : [$('p', { class: 'muted' }, 'Resuelta: ' + r.resolution + ' · ' + (r.resolvedAt ? when(r.resolvedAt) : ''))]),
       ...(isAdmin && d.owner && d.owner.suspendedAt ? [$('button', { class: 'sec', onclick: async () => { if (confirm('¿Restaurar la cuenta?')) { try { await api('/admin/users/' + d.owner.id + '/restore', { method: 'POST', body: {} }); detail(id, back); } catch (e) { msg.className = 'err'; msg.textContent = e.message; } } } }, 'Restaurar cuenta')] : []),
     );

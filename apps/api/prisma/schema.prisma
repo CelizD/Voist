@@ -57,6 +57,7 @@ model User {
   deletedAt        DateTime?
   // Suspensión por moderación: además de este registro se pone `deletedAt` para que todo lo oculte.
   suspendedAt      DateTime?
+  birthDate        DateTime?  @db.Date // solo para la edad mínima y la protección de menores; nunca se expone
   suspendedUntil   DateTime? // suspensión temporal: se levanta sola al vencer
   bannedAt         DateTime? // baja permanente
   sanctions        Sanction[] @relation("sanctioned")

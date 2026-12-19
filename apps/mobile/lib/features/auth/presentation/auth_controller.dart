@@ -31,26 +31,34 @@ class AuthController extends AsyncNotifier<AuthUser?> {
     required String email,
     required String username,
     required String password,
+    required String birthDate,
   }) async {
     final user = await _repo.register(
-        email: email, username: username, password: password);
+        email: email,
+        username: username,
+        password: password,
+        birthDate: birthDate);
     state = AsyncData(user);
   }
 
-  /// Entra con Google o Apple. Devuelve `false` si la persona canceló. Una cuenta nueva exige
-  /// aceptar los términos: se llama a [confirmTerms] y, si dice que no, tampoco entra.
+  /// Entra con Google o Apple. Devuelve `false` si la persona canceló. Una cuenta nueva exige aceptar
+  /// los términos y dar la fecha de nacimiento: se llama a [confirmSignup], que devuelve esa fecha
+  /// (`YYYY-MM-DD`) si la persona acepta, o `null` si cancela (y entonces tampoco entra).
   Future<bool> socialLogin(SocialProvider provider,
-      {required Future<bool> Function() confirmTerms}) async {
+      {required Future<String?> Function() confirmSignup}) async {
     final token = await ref.read(socialSignInProvider).idToken(provider);
     if (token == null) return false;
     try {
       state = AsyncData(await _repo.socialLogin(provider.path, token));
       return true;
     } on ApiException catch (e) {
-      if (e.code != 'TERMS_REQUIRED') rethrow;
-      if (!await confirmTerms()) return false;
-      state = AsyncData(
-          await _repo.socialLogin(provider.path, token, acceptTerms: true));
+      if (e.code != 'TERMS_REQUIRED' && e.code != 'BIRTHDATE_REQUIRED') {
+        rethrow;
+      }
+      final birthDate = await confirmSignup();
+      if (birthDate == null) return false;
+      state = AsyncData(await _repo.socialLogin(provider.path, token,
+          acceptTerms: true, birthDate: birthDate));
       return true;
     }
   }

@@ -5,6 +5,9 @@ export const CATEGORIES = [
 ] as const;
 
 export const MAX_POSTS_PER_DAY = 20; // límite inicial del plan
+/** Cuentas recién creadas (F11.04): menos publicaciones al día durante los primeros días, contra spam y bots. */
+export const NEW_ACCOUNT_DAYS = 3;
+export const MAX_POSTS_PER_DAY_NEW = 5;
 export const MAX_ECHO_MS = 120_000; // la reflexión de un Echo dura como una respuesta (2 min)
 export const MAX_HASHTAGS = 10;
 export const MAX_MENTIONS = 5;

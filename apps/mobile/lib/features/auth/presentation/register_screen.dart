@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/api_client.dart';
+import '../domain/birth_date.dart';
 import 'auth_controller.dart';
 import 'auth_widgets.dart';
 import 'social_buttons.dart';
@@ -22,6 +23,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   final _email = TextEditingController();
   final _username = TextEditingController();
   final _pass = TextEditingController();
+  final _birth = TextEditingController();
   bool _terms = false;
   bool _busy = false;
   String? _error;
@@ -31,6 +33,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     _email.dispose();
     _username.dispose();
     _pass.dispose();
+    _birth.dispose();
     super.dispose();
   }
 
@@ -50,6 +53,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
             email: _email.text,
             username: _username.text,
             password: _pass.text,
+            birthDate: birthDateToApi(parseBirthDate(_birth.text)!),
           );
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
@@ -98,6 +102,17 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                 validator: (v) =>
                     (v ?? '').length >= 8 ? null : 'Mínimo 8 caracteres',
               ),
+              const SizedBox(height: 12),
+              TextFormField(
+                key: const Key('reg-birth'),
+                controller: _birth,
+                keyboardType: TextInputType.datetime,
+                decoration: const InputDecoration(
+                  labelText: 'Fecha de nacimiento',
+                  helperText: 'DD/MM/AAAA · solo para comprobar tu edad',
+                ),
+                validator: validateBirthDate,
+              ),
             ],
           ),
         ),
@@ -108,6 +123,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           value: _terms,
           onChanged: _busy ? null : (v) => setState(() => _terms = v ?? false),
           title: const Text('Acepto los términos y la política de privacidad'),
+        ),
+        TextButton(
+          key: const Key('reg-policies'),
+          onPressed: () => context.push('/policies'),
+          child: const Text('Normas de la comunidad'),
         ),
         ErrorText(_error),
         FilledButton(

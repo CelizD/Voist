@@ -43,6 +43,7 @@ class AuthRepositoryImpl implements AuthRepository {
     required String email,
     required String username,
     required String password,
+    required String birthDate,
   }) =>
       _session(
         _dio.post<Map<String, dynamic>>(
@@ -52,6 +53,7 @@ class AuthRepositoryImpl implements AuthRepository {
             'username': username.trim().toLowerCase(),
             'password': password,
             'acceptTerms': true,
+            'birthDate': birthDate,
           },
           options: publicOptions(),
         ),
@@ -59,11 +61,15 @@ class AuthRepositoryImpl implements AuthRepository {
 
   @override
   Future<AuthUser> socialLogin(String provider, String idToken,
-          {bool acceptTerms = false}) =>
+          {bool acceptTerms = false, String? birthDate}) =>
       _session(
         _dio.post<Map<String, dynamic>>(
           '/auth/$provider',
-          data: {'idToken': idToken, if (acceptTerms) 'acceptTerms': true},
+          data: {
+            'idToken': idToken,
+            if (acceptTerms) 'acceptTerms': true,
+            if (birthDate != null) 'birthDate': birthDate,
+          },
           options: publicOptions(),
         ),
       );

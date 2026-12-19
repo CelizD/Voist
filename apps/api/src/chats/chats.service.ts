@@ -4,6 +4,7 @@ import {
 import { Prisma, ProcessingStatus, RequestStatus } from '@prisma/client';
 import { StorageService } from '../audio/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { isMinor } from '../auth/age';
 import { PrismaService } from '../prisma/prisma.service';
 import { RealtimeService } from './realtime.service';
 
@@ -259,7 +260,15 @@ export class ChatsService {
       nextRequest = { requestStatus: 'NONE', requesterId: null }; // contestar equivale a aceptar
     } else if (c.requestStatus === 'NONE' && !c.lastMessageAt) {
       const follows = await this.prisma.follow.count({ where: { followerId: otherId, followingId: userId, status: 'ACCEPTED' } });
-      if (follows === 0) nextRequest = { requestStatus: 'PENDING', requesterId: userId };
+      if (follows === 0) {
+        // Protección de menores (F11.21): una persona adulta no puede iniciar un chat con un menor que no la sigue.
+        const [me, them] = await Promise.all([
+          this.prisma.user.findUnique({ where: { id: userId }, select: { birthDate: true } }),
+          this.prisma.user.findUnique({ where: { id: otherId }, select: { birthDate: true } }),
+        ]);
+        if (isMinor(them?.birthDate) && !isMinor(me?.birthDate)) throw new ForbiddenException('No puedes enviar mensajes a esta persona');
+        nextRequest = { requestStatus: 'PENDING', requesterId: userId };
+      }
     }
     const asset = await this.prisma.audioAsset.findUnique({ where: { id: assetId } });
     if (!asset || asset.ownerId !== userId || asset.purpose !== 'MESSAGE') throw new BadRequestException('Audio no válido');

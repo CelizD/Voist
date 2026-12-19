@@ -33,7 +33,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
 
   void _open(AppNotification n) {
     if (n.kind == NotificationKind.security) {
-      return; // ya estás en el centro de avisos
+      // Las de moderación llevan al historial de sanciones; el resto ya está donde debe (estás en los avisos).
+      if (DeepLinks.resolve(n.link) == '/sanctions') context.push('/sanctions');
+      return;
     }
     // El servidor manda el enlace; se valida igual que uno que llegue de fuera.
     final link = DeepLinks.resolve(n.link);

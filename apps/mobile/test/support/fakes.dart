@@ -34,9 +34,15 @@ class FakeAuthRepository implements AuthRepository {
     required String email,
     required String username,
     required String password,
+    required String birthDate,
   }) async {
     registers++;
-    lastRegister = {'email': email, 'username': username, 'password': password};
+    lastRegister = {
+      'email': email,
+      'username': username,
+      'password': password,
+      'birthDate': birthDate,
+    };
     if (registerError != null) throw registerError!;
     return ana;
   }
@@ -45,12 +51,14 @@ class FakeAuthRepository implements AuthRepository {
   bool needsTerms = false;
   final socialCalls = <String>[];
   bool? lastAcceptTerms;
+  String? lastBirthDate;
 
   @override
   Future<AuthUser> socialLogin(String provider, String idToken,
-      {bool acceptTerms = false}) async {
+      {bool acceptTerms = false, String? birthDate}) async {
     socialCalls.add('$provider:$idToken');
     lastAcceptTerms = acceptTerms;
+    lastBirthDate = birthDate;
     if (socialError != null) throw socialError!;
     if (needsTerms && !acceptTerms) {
       throw const ApiException('TERMS_REQUIRED',

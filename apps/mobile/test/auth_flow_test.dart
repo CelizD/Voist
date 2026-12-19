@@ -85,6 +85,7 @@ void main() {
     await tester.enterText(find.byKey(const Key('reg-email')), 'ana@test.com');
     await tester.enterText(find.byKey(const Key('reg-username')), 'Ana_01');
     await tester.enterText(find.byKey(const Key('reg-password')), 'secreto123');
+    await tester.enterText(find.byKey(const Key('reg-birth')), '17/05/1990');
     await tester.ensureVisible(find.byKey(const Key('reg-submit')));
     await tester.tap(find.byKey(const Key('reg-submit')));
     await tester.pump();
@@ -99,7 +100,8 @@ void main() {
     expect(repo.lastRegister, {
       'email': 'ana@test.com',
       'username': 'Ana_01',
-      'password': 'secreto123'
+      'password': 'secreto123',
+      'birthDate': '1990-05-17',
     });
     expect(find.text('Siguiendo'), findsOneWidget);
   });

@@ -5,13 +5,16 @@ import 'package:dio/dio.dart';
 import '../storage/token_storage.dart';
 
 class ApiException implements Exception {
-  const ApiException(this.message, {this.status, this.code});
+  const ApiException(this.message, {this.status, this.code, this.data});
 
   final String message;
   final int? status;
 
   /// Mensaje crudo del servidor; algunos son códigos (p. ej. `TERMS_REQUIRED`).
   final String? code;
+
+  /// Cuerpo completo de la respuesta de error (p. ej. `until` y `banned` en una cuenta suspendida).
+  final Map<String, dynamic>? data;
 
   bool get isNetwork => code == 'NETWORK';
 
@@ -45,6 +48,7 @@ ApiException toApiException(Object error) {
       msg ?? 'Error inesperado${status == null ? '' : ' ($status)'}',
       status: status,
       code: serverCode ?? msg,
+      data: data is Map ? Map<String, dynamic>.from(data) : null,
     );
   }
   return ApiException(error.toString());

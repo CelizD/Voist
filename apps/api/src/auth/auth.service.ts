@@ -7,6 +7,7 @@ import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { MailService } from '../mail/mail.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { assertOldEnough } from './age';
 import { liftIfExpired, suspendedError } from '../moderation/suspension';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
@@ -32,6 +33,7 @@ export class AuthService {
 
   async register(dto: RegisterDto) {
     const email = dto.email.toLowerCase();
+    const birthDate = assertOldEnough(dto.birthDate);
     const exists = await this.prisma.user.findFirst({
       where: { OR: [{ email }, { username: dto.username }] },
       select: { id: true },
@@ -43,6 +45,7 @@ export class AuthService {
         username: dto.username,
         passwordHash: await bcrypt.hash(dto.password, 12),
         termsAcceptedAt: new Date(),
+        birthDate,
       },
     });
     await this.sendVerification(user);
@@ -115,7 +118,7 @@ export class AuthService {
    *   ese correo antes que su dueño conserve acceso).
    * - Cuenta nueva: exige aceptar términos.
    */
-  async socialLogin(provider: AuthProvider, claims: OidcClaims, opts: { acceptTerms?: boolean; deviceId?: string }) {
+  async socialLogin(provider: AuthProvider, claims: OidcClaims, opts: { acceptTerms?: boolean; birthDate?: string; deviceId?: string }) {
     const known = await this.prisma.authIdentity.findUnique({
       where: { provider_providerUserId: { provider, providerUserId: claims.sub } },
       include: { user: true },
@@ -148,12 +151,15 @@ export class AuthService {
     }
 
     if (!opts.acceptTerms) throw new BadRequestException('TERMS_REQUIRED');
+    if (!opts.birthDate) throw new BadRequestException('BIRTHDATE_REQUIRED');
+    const birthDate = assertOldEnough(opts.birthDate);
     const user = await this.prisma.user.create({
       data: {
         email: claims.email,
         username: await this.freeUsername(claims.email),
         emailVerified: claims.emailVerified,
         termsAcceptedAt: new Date(),
+        birthDate,
         identities: { create: { provider, providerUserId: claims.sub, email: claims.email } },
       },
     });

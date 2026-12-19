@@ -20,6 +20,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _pass = TextEditingController();
   bool _busy = false;
   String? _error;
+  bool _suspended = false;
 
   @override
   void dispose() {
@@ -33,13 +34,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     setState(() {
       _busy = true;
       _error = null;
+      _suspended = false;
     });
     try {
       await ref
           .read(authControllerProvider.notifier)
           .login(_id.text, _pass.text);
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (mounted) {
+        setState(() {
+          _suspended = e.code == 'ACCOUNT_SUSPENDED';
+          _error = _suspended ? suspensionMessage(e) : e.message;
+        });
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -81,6 +88,13 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         ),
         const SizedBox(height: 16),
         ErrorText(_error),
+        if (_suspended)
+          OutlinedButton(
+            key: const Key('login-appeal'),
+            onPressed: () => context.push('/appeal',
+                extra: (identifier: _id.text.trim(), password: _pass.text)),
+            child: const Text('Ver sanciones y apelar'),
+          ),
         FilledButton(
           key: const Key('login-submit'),
           onPressed: _busy ? null : _submit,
@@ -99,4 +113,16 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       ],
     );
   }
+}
+
+/// Explica una cuenta suspendida: si es definitiva o hasta cuándo dura.
+String suspensionMessage(ApiException e) {
+  if (e.data?['banned'] == true) {
+    return 'Tu cuenta fue dada de baja por incumplir las normas de la comunidad.';
+  }
+  final until = DateTime.tryParse('${e.data?['until'] ?? ''}')?.toLocal();
+  if (until == null) return e.message;
+  final d = until.day.toString().padLeft(2, '0');
+  final m = until.month.toString().padLeft(2, '0');
+  return 'Tu cuenta está suspendida hasta el $d/$m/${until.year} por incumplir las normas de la comunidad.';
 }

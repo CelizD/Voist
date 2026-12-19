@@ -86,7 +86,7 @@ describe('pipeline de audio (API + Redis + S3 + worker + PostgreSQL)', () => {
     app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
     await app.init();
     const reg = await api().post('/v1/auth/register')
-      .send({ email: 'pipe@test.com', username: 'pipe', password: 'secreto123', acceptTerms: true }).expect(201);
+      .send({ email: 'pipe@test.com', username: 'pipe', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }).expect(201);
     token = reg.body.accessToken;
     userId = reg.body.user.id;
   });
@@ -134,7 +134,7 @@ describe('pipeline de audio (API + Redis + S3 + worker + PostgreSQL)', () => {
     expect(JSON.stringify(post.body)).not.toMatch(/segmentsMs|audio\//);
 
     const reg = await api().post('/v1/auth/register')
-      .send({ email: 'oyente@test.com', username: 'oyente', password: 'secreto123', acceptTerms: true }).expect(201);
+      .send({ email: 'oyente@test.com', username: 'oyente', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }).expect(201);
     const played = await api().post(`/v1/posts/${post.body.id}/play`)
       .set({ Authorization: `Bearer ${reg.body.accessToken}` }).send({ deviceId: 'device-pipeline' }).expect(200);
     expect(played.body.mode).toBe('ONE_LISTEN');

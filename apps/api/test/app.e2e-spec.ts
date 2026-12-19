@@ -34,14 +34,15 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
 
   const register = async (name: string) => {
     const res = await api().post('/v1/auth/register')
-      .send({ email: `${name}@test.com`, username: name, password: 'secreto123', acceptTerms: true }).expect(201);
+      .send({ email: `${name}@test.com`, username: name, password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }).expect(201);
     tokens[name] = res.body.accessToken;
     ids[name] = res.body.user.id;
     return res.body;
   };
   /** Alta directa en BD (sin pasar por el límite de 10 registros/min de la API). */
   const seedUser = async (name: string) => {
-    const u = await db.user.create({ data: { email: `${name}@test.com`, username: name, termsAcceptedAt: new Date() } });
+    // Con antigüedad: las cuentas nuevas (< 3 días) tienen un tope de publicaciones más bajo (F11.04).
+    const u = await db.user.create({ data: { email: `${name}@test.com`, username: name, termsAcceptedAt: new Date(), createdAt: new Date(Date.now() - 30 * 86_400_000) } });
     ids[name] = u.id;
     tokens[name] = app.get(JwtService).sign({ sub: u.id, role: 'USER' });
   };
@@ -116,7 +117,7 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       const tok = await signGoogle({ email: 'Nuevo.Usuario@gmail.com', email_verified: true }, 'g-nuevo');
       const denied = await idp(tok).expect(400);
       expect(denied.body.message).toBe('TERMS_REQUIRED');
-      const ok = await idp(tok, { acceptTerms: true }).expect(200);
+      const ok = await idp(tok, { acceptTerms: true, birthDate: '1990-05-17' }).expect(200);
       expect(ok.body.user).toMatchObject({ username: 'nuevousuario', emailVerified: true, role: 'USER' });
       const again = await idp(tok).expect(200); // ya conocida: no pide términos de nuevo
       expect(again.body.user.id).toBe(ok.body.user.id);
@@ -131,13 +132,13 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
 
     it('correo no verificado por el proveedor no se vincula a una cuenta existente', async () => {
       await api().post('/v1/auth/register')
-        .send({ email: 'dueno@test.com', username: 'dueno', password: 'secreto123', acceptTerms: true }).expect(201);
+        .send({ email: 'dueno@test.com', username: 'dueno', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }).expect(201);
       await idp(await signGoogle({ email: 'dueno@test.com', email_verified: false }, 'g-malo')).expect(409);
     });
 
     it('vincular a una cuenta local SIN verificar anula su contraseña y cierra sus sesiones (anti-secuestro)', async () => {
       const attacker = await api().post('/v1/auth/register')
-        .send({ email: 'victima@test.com', username: 'atacante', password: 'claveDelAtacante', acceptTerms: true }).expect(201);
+        .send({ email: 'victima@test.com', username: 'atacante', password: 'claveDelAtacante', acceptTerms: true, birthDate: '1990-05-17' }).expect(201);
       const owner = await idp(await signGoogle({ email: 'victima@test.com', email_verified: true }, 'g-victima')).expect(200);
       expect(owner.body.user.id).toBe(attacker.body.user.id); // misma cuenta, ahora vinculada
       await api().post('/v1/auth/login').send({ identifier: 'victima@test.com', password: 'claveDelAtacante' }).expect(401);
@@ -1550,7 +1551,7 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       await api().post('/v1/auth/login').send({ identifier: 'troll', password: 'otra-cosa' }).expect(401);
       // Sus denuncias abiertas quedan atendidas y no puede volver a registrarse con el mismo correo.
       expect(await db.report.count({ where: { targetOwnerId: u.id, status: 'OPEN' } })).toBe(0);
-      await api().post('/v1/auth/register').send({ email: 'troll@test.com', username: 'troll2', password: 'secreto123', acceptTerms: true }).expect(409);
+      await api().post('/v1/auth/register').send({ email: 'troll@test.com', username: 'troll2', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }).expect(409);
 
       await api().post(`/v1/admin/users/${u.id}/restore`).set(auth('mod')).send({}).expect(403);
       await api().post(`/v1/admin/users/${u.id}/restore`).set(auth('boss')).send({ note: 'apelación aceptada' }).expect(204);
@@ -2445,7 +2446,7 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       await resolve('f11boss', r.id, 'BAN_USER', { note: 'material ilegal' }).expect(200);
       const blocked = await login('f11zeke').expect(403);
       expect(blocked.body).toMatchObject({ code: 'ACCOUNT_SUSPENDED', banned: true, until: null });
-      await api().post('/v1/auth/register').send({ email: 'f11zeke@test.com', username: 'f11zeke2', password: 'secreto123', acceptTerms: true }).expect(409);
+      await api().post('/v1/auth/register').send({ email: 'f11zeke@test.com', username: 'f11zeke2', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }).expect(409);
       expect(await app.get(SanctionsService).liftExpired(new Date(Date.now() + 999 * 86_400_000))).toBe(0);
       // Aunque alguien manipule la fecha, una baja no se levanta ni por el barrido ni por el login.
       await db.user.update({ where: { id: ids.f11zeke }, data: { suspendedUntil: new Date(Date.now() - 1000) } });
@@ -2515,6 +2516,93 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       const items = (await api().get('/v1/notifications').set(auth('f11vera')).expect(200)).body.items;
       const w = items.find((i: any) => i.code === 'SANCTION_WARNING');
       expect(w.link).toBe('/sanctions');
+    });
+  });
+
+  describe('F11: edad mínima, menores, cuentas nuevas y normas', () => {
+    let ip = 0;
+    const fwd = (r: request.Test) => r.set('X-Forwarded-For', `10.12.0.${++ip}`);
+    const yearsAgo = (y: number, extraDays = 0) => {
+      const d = new Date(Date.now() - extraDays * 86_400_000);
+      d.setUTCFullYear(d.getUTCFullYear() - y);
+      return d.toISOString().slice(0, 10);
+    };
+    const signup = (name: string, birthDate?: string) =>
+      fwd(api().post('/v1/auth/register')).send({ email: `${name}@test.com`, username: name, password: 'secreto123', acceptTerms: true, ...(birthDate ? { birthDate } : {}) });
+
+    beforeAll(() => { app.getHttpAdapter().getInstance().set('trust proxy', true); });
+
+    it('el registro pide fecha de nacimiento válida y la edad mínima (13): quien no llega no deja ningún dato', async () => {
+      await signup('f11edad1').expect(400); // falta
+      await signup('f11edad1', '1990-02-31').expect(400); // no existe
+      await signup('f11edad1', '2999-01-01').expect(400); // futuro
+      await signup('f11edad1', '1800-01-01').expect(400); // demasiado antigua
+      await signup('f11edad1', 'ayer').expect(400);
+      const under = await signup('f11edad1', yearsAgo(12, -1)).expect(403); // le falta un día para cumplir 13... y 12 años
+      expect(under.body).toMatchObject({ code: 'UNDERAGE', minAge: 13 });
+      await signup('f11edad1', yearsAgo(13, -1)).expect(403); // cumple 13 mañana
+      expect(await db.user.count({ where: { email: 'f11edad1@test.com' } })).toBe(0);
+      await signup('f11edad1', yearsAgo(13)).expect(201); // cumple 13 hoy
+      const row = await db.user.findUniqueOrThrow({ where: { email: 'f11edad1@test.com' } });
+      expect(row.birthDate!.toISOString().slice(0, 10)).toBe(yearsAgo(13));
+      // La fecha nunca se expone.
+      const me = (await api().get('/v1/auth/me').set({ Authorization: `Bearer ${tokens.ana}` }).expect(200)).body;
+      expect(JSON.stringify(me)).not.toContain('birthDate');
+    });
+
+    it('login social: una cuenta nueva exige fecha de nacimiento y edad mínima; la conocida no', async () => {
+      const idp = (t: string, extra: Record<string, unknown> = {}) => fwd(api().post('/v1/auth/google')).send({ idToken: t, ...extra });
+      const tok = await signGoogle({ email: 'f11social@gmail.com', email_verified: true }, 'g-f11');
+      expect((await idp(tok, { acceptTerms: true }).expect(400)).body.message).toBe('BIRTHDATE_REQUIRED');
+      expect((await idp(tok, { acceptTerms: true, birthDate: yearsAgo(10) }).expect(403)).body.code).toBe('UNDERAGE');
+      expect(await db.user.count({ where: { email: 'f11social@gmail.com' } })).toBe(0);
+      await idp(tok, { acceptTerms: true, birthDate: yearsAgo(20) }).expect(200);
+      await idp(tok).expect(200);
+    });
+
+    it('cuentas nuevas publican menos al día (5); una con más de 3 días, hasta 20', async () => {
+      await seedUser('f11nueva');
+      await db.user.update({ where: { id: ids.f11nueva }, data: { createdAt: new Date() } });
+      await seedUser('f11vieja');
+      await db.user.update({ where: { id: ids.f11vieja }, data: { createdAt: new Date(Date.now() - 4 * 86_400_000) } });
+      const post = async (as: string) => api().post('/v1/posts').set(auth(as)).send({ assetId: (await asset(ids[as])).id });
+      for (let i = 0; i < 5; i++) await post('f11nueva').then((r) => expect(r.status).toBe(201));
+      const blocked = await post('f11nueva');
+      expect(blocked.status).toBe(429);
+      expect(blocked.body.message).toMatch(/cuentas nuevas/);
+      for (let i = 0; i < 6; i++) await post('f11vieja').then((r) => expect(r.status).toBe(201));
+    });
+
+    it('menores: una persona adulta no puede iniciar un chat con quien es menor y no la sigue', async () => {
+      for (const u of ['f11adulta', 'f11menor', 'f11menor2', 'f11sinfecha']) await seedUser(u);
+      await db.user.update({ where: { id: ids.f11adulta }, data: { birthDate: new Date(yearsAgo(30)) } });
+      await db.user.update({ where: { id: ids.f11menor }, data: { birthDate: new Date(yearsAgo(15)) } });
+      await db.user.update({ where: { id: ids.f11menor2 }, data: { birthDate: new Date(yearsAgo(16)) } });
+      const say = async (as: string, to: string) => {
+        const c = (await fwd(api().post('/v1/conversations')).set(auth(as)).send({ username: to }).expect(200)).body;
+        const a = await asset(ids[as], { purpose: 'MESSAGE', durationMs: 3000 });
+        return fwd(api().post(`/v1/conversations/${c.id}/messages`)).set(auth(as)).send({ assetId: a.id });
+      };
+      const denied = await say('f11adulta', 'f11menor');
+      expect(denied.status).toBe(403);
+      expect(denied.body.message).toBe('No puedes enviar mensajes a esta persona'); // igual que un bloqueo: no revela la edad
+      expect(await db.message.count({ where: { senderId: ids.f11adulta } })).toBe(0);
+      expect((await say('f11menor2', 'f11menor')).status).toBe(201); // entre menores, sí (como solicitud)
+      expect((await say('f11sinfecha', 'f11menor')).status).toBe(403); // sin fecha conocida se trata como adulta
+      expect((await say('f11menor', 'f11adulta')).status).toBe(201); // un menor sí puede escribir a una persona adulta
+      // Si la persona menor la sigue, ya es una relación elegida por ella.
+      await db.follow.create({ data: { followerId: ids.f11menor, followingId: ids.f11sinfecha, status: 'ACCEPTED' } });
+      expect((await say('f11sinfecha', 'f11menor')).status).toBe(201);
+    });
+
+    it('normas de la comunidad: públicas, con versión, edad mínima y página web', async () => {
+      const j = (await api().get('/v1/policies/community').expect(200)).body;
+      expect(j).toMatchObject({ legalReview: 'PENDING', minAge: 13 });
+      expect(j.sections.map((x: any) => x.id)).toEqual(expect.arrayContaining(['respect', 'spam', 'minors', 'appeals']));
+      const html = await api().get('/normas').expect(200);
+      expect(html.headers['content-type']).toMatch(/text\/html/);
+      expect(html.text).toContain('Normas de la comunidad');
+      expect(html.text).not.toContain('<script');
     });
   });
 });

@@ -14,14 +14,20 @@ import '../features/chats/presentation/chats_screens.dart';
 import '../features/notifications/presentation/notification_settings_screen.dart';
 import '../features/notifications/presentation/notifications_screen.dart';
 import '../features/playback/presentation/history_screen.dart';
+import '../features/policies/presentation/policies_screen.dart';
 import '../features/posts/domain/post.dart';
 import '../features/posts/presentation/publish_screen.dart';
 import '../features/profile/presentation/profile_screen.dart';
 import '../features/profile/presentation/voice_bio_screen.dart';
 import '../features/recorder/presentation/recorder_screen.dart';
+import '../features/sanctions/domain/sanctions.dart';
+import '../features/sanctions/presentation/sanctions_screen.dart';
 import 'shell.dart';
 
-const _authRoutes = {'/login', '/register'};
+const _authRoutes = {'/login', '/register', '/appeal'};
+
+/// Se pueden abrir con o sin sesión.
+const _openRoutes = {'/policies'};
 
 /// Avisa al router cuando cambia la sesión para que vuelva a evaluar la redirección.
 class _SessionListenable extends ChangeNotifier {
@@ -42,6 +48,7 @@ final routerProvider = Provider<GoRouter>((ref) {
       final loc = state.matchedLocation;
       if (auth.isLoading) return loc == '/splash' ? null : '/splash';
       final loggedIn = auth.valueOrNull != null;
+      if (_openRoutes.contains(loc)) return null;
       if (!loggedIn) return _authRoutes.contains(loc) ? null : '/login';
       if (_authRoutes.contains(loc) || loc == '/splash') return '/home';
       return null;
@@ -54,6 +61,16 @@ final routerProvider = Provider<GoRouter>((ref) {
       ),
       GoRoute(path: '/login', builder: (_, __) => const LoginScreen()),
       GoRoute(path: '/register', builder: (_, __) => const RegisterScreen()),
+      GoRoute(path: '/policies', builder: (_, __) => const PoliciesScreen()),
+      // Quien tiene la cuenta suspendida no puede iniciar sesión: apela con las credenciales que acaba de escribir.
+      GoRoute(
+        path: '/appeal',
+        redirect: (_, state) =>
+            state.extra is AppealCredentials ? null : '/login',
+        builder: (_, state) =>
+            SanctionsScreen(credentials: state.extra! as AppealCredentials),
+      ),
+      GoRoute(path: '/sanctions', builder: (_, __) => const SanctionsScreen()),
       GoRoute(
         path: '/u/:username',
         builder: (_, state) =>

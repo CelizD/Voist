@@ -55,6 +55,13 @@ class ProfileScreen extends ConsumerWidget {
             ),
           if (username == null)
             IconButton(
+              key: const Key('open-sanctions'),
+              tooltip: 'Sanciones y normas',
+              onPressed: () => context.push('/sanctions'),
+              icon: const Icon(Icons.gavel_outlined),
+            ),
+          if (username == null)
+            IconButton(
               key: const Key('logout'),
               tooltip: 'Cerrar sesión',
               onPressed: () =>

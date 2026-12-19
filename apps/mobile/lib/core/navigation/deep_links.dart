@@ -48,6 +48,8 @@ class DeepLinks {
         if (s.length == 2 && _id.hasMatch(s[1])) return '/chats/${s[1]}';
       case 'notifications':
         if (s.length == 1) return '/notifications';
+      case 'sanctions':
+        if (s.length == 1) return '/sanctions';
     }
     return null;
   }

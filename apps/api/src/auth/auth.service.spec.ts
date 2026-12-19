@@ -27,7 +27,7 @@ describe('AuthService', () => {
     const { prisma, mail, svc } = setup();
     prisma.user.findFirst.mockResolvedValue(null);
     prisma.user.create.mockImplementation(async ({ data }: any) => mkUser(data));
-    const res = await svc.register({ email: 'A@B.com', username: 'ana', password: 'secreto123', acceptTerms: true });
+    const res = await svc.register({ email: 'A@B.com', username: 'ana', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' });
     const data = prisma.user.create.mock.calls[0][0].data;
     expect(data.email).toBe('a@b.com');
     expect(data.passwordHash).not.toBe('secreto123');
@@ -39,7 +39,7 @@ describe('AuthService', () => {
   it('rechaza registro duplicado', async () => {
     const { prisma, svc } = setup();
     prisma.user.findFirst.mockResolvedValue({ id: 'x' });
-    await expect(svc.register({ email: 'a@b.com', username: 'ana', password: 'secreto123', acceptTerms: true }))
+    await expect(svc.register({ email: 'a@b.com', username: 'ana', password: 'secreto123', acceptTerms: true, birthDate: '1990-05-17' }))
       .rejects.toBeInstanceOf(ConflictException);
   });
 
