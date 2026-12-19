@@ -3,13 +3,17 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/waveform_view.dart';
 import '../../posts/domain/post.dart';
+import 'play_queue.dart';
 import 'player_controller.dart';
 
 /// Reproductor compacto de una publicación: botón, onda con progreso, tiempo y velocidad.
 class PostPlayer extends ConsumerWidget {
-  const PostPlayer({super.key, required this.post});
+  const PostPlayer({super.key, required this.post, this.queue});
 
   final Post post;
+
+  /// La lista en la que está esta publicación: pasa a ser la cola al tocar reproducir.
+  final List<Post>? queue;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -20,6 +24,12 @@ class PostPlayer extends ConsumerWidget {
     final progress =
         total == 0 ? 0.0 : (s.position.inMilliseconds / total).clamp(0.0, 1.0);
     final locked = s.status == PlayerStatus.locked;
+    // Anterior/siguiente solo en la publicación que está sonando (o en pausa) dentro de la cola.
+    final q = ref.watch(playQueueProvider);
+    final inQueue = q.current?.id == post.id &&
+        (s.status == PlayerStatus.playing ||
+            s.status == PlayerStatus.paused ||
+            s.status == PlayerStatus.loading);
 
     final icon = switch (s.status) {
       PlayerStatus.playing => Icons.pause_circle_filled,
@@ -49,7 +59,14 @@ class PostPlayer extends ConsumerWidget {
                       PlayerStatus.locked => 'Ya escuchado',
                       _ => 'Reproducir',
                     },
-                    onPressed: locked ? null : ctrl.toggle,
+                    onPressed: locked
+                        ? null
+                        : () {
+                            ref
+                                .read(playQueueProvider.notifier)
+                                .set(queue ?? [post], post);
+                            ctrl.toggle();
+                          },
                     icon: Icon(icon),
                   ),
             Expanded(
@@ -66,6 +83,20 @@ class PostPlayer extends ConsumerWidget {
                 '${formatDuration(s.position)} / ${formatDuration(post.duration)}',
                 style: theme.textTheme.bodySmall),
             const Spacer(),
+            if (inQueue && q.hasPrevious)
+              IconButton(
+                key: const Key('player-prev'),
+                tooltip: 'Anterior',
+                icon: const Icon(Icons.skip_previous),
+                onPressed: () => ctrl.onNavigate?.call(-1),
+              ),
+            if (inQueue && q.hasNext)
+              IconButton(
+                key: const Key('player-next'),
+                tooltip: 'Siguiente',
+                icon: const Icon(Icons.skip_next),
+                onPressed: () => ctrl.onNavigate?.call(1),
+              ),
             if (!post.oneListen) ...[
               IconButton(
                 key: const Key('player-back'),

@@ -97,6 +97,13 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Config nativa: permisos y servicio `mediaPlayback` + `MediaButtonReceiver` en Android, `MainActivity` → `AudioServiceActivity`, `UIBackgroundModes: audio` en iOS.
 - [ ] Pendiente: **no está verificado en dispositivo** (no hay Android SDK/Xcode en el entorno; el CI solo ejecuta format/analyze/test). Falta pedir el permiso de notificaciones en Android 13+ en tiempo de ejecución, y probar HLS, Bluetooth y llamadas en un teléfono real.
 
+## Cola anterior/siguiente (cliente)
+
+- [x] La lista desde la que se toca reproducir (feed Siguiendo/Para ti, Explorar, perfil) pasa a ser la cola (`PlayQueue`). Botones anterior/siguiente en la publicación que suena, y también en la notificación/pantalla de bloqueo/auriculares.
+- [x] Al terminar un audio sigue el siguiente (no se detiene en el último). Se saltan los OneListen ya escuchados (`viewer.locked`) y los que el servidor rechaza al pedir permiso.
+- [x] Anterior/siguiente empiezan desde el principio; un OneListen en pausa continúa su sesión (vuelve a pedir permiso al servidor). Cambiar de audio pausa el actual (y avisa al servidor si era OneListen).
+- [ ] Pendiente: la cola no pide más páginas al llegar al final de lo cargado; no hay cola editable ni «reproducir a continuación»; sin probar en dispositivo.
+
 ## F08 Me gusta y respuestas de voz
 - [x] `POST/DELETE /v1/posts/:id/like`: idempotente y seguro con dobles toques simultáneos (20 likes en paralelo cuentan 1); el contador solo cambia cuando el like se crea o se quita de verdad; solo sobre lo que se puede ver (privado, bloqueos y borrados → 404)
 - [x] `GET /v1/users/me/likes` (paginado, solo lo aún visible) y `viewer.liked` en el detalle y en los feeds

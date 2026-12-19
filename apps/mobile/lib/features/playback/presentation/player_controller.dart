@@ -8,6 +8,7 @@ import '../data/audio_engine.dart';
 import '../data/audio_handler.dart';
 import '../data/playback_repository_impl.dart';
 import '../domain/playback.dart';
+import 'play_queue.dart';
 
 enum PlayerStatus { idle, loading, playing, paused, finished, locked, error }
 
@@ -47,7 +48,8 @@ const speeds = [1.0, 1.25, 1.5, 2.0];
 /// - OneListen: lista HLS temporal, sin buscar ni cambiar la velocidad, latidos periódicos y
 ///   pausa/continuación sobre la misma sesión.
 class PlayerController extends StateNotifier<PlayerState> {
-  PlayerController(this._post, this._repo, this._engineFactory, {this.onStart})
+  PlayerController(this._post, this._repo, this._engineFactory,
+      {this.onStart, this.onNavigate, this.onCompleted, this.neighbors})
       : super(_post.locked
             ? const PlayerState(
                 status: PlayerStatus.locked,
@@ -60,6 +62,15 @@ class PlayerController extends StateNotifier<PlayerState> {
 
   /// Avisa que esta publicación empezó a sonar (para pausar las demás).
   final void Function()? onStart;
+
+  /// Pide pasar a la publicación anterior (-1) o siguiente (1) de la cola.
+  final Future<void> Function(int direction)? onNavigate;
+
+  /// Terminó de oírse: la cola sigue con la siguiente.
+  final Future<void> Function()? onCompleted;
+
+  /// Si hay publicación antes/después en la cola (para los botones del sistema).
+  final ({bool previous, bool next}) Function()? neighbors;
   AudioEngine? _engineOrNull;
 
   /// El motor de audio se crea al primer toque: una lista con muchas publicaciones no abre reproductores.
@@ -92,6 +103,8 @@ class PlayerController extends StateNotifier<PlayerState> {
         artist: _post.authorLabel,
         duration: _post.oneListen ? null : _post.duration,
         oneListen: _post.oneListen,
+        hasPrevious: neighbors?.call().previous ?? false,
+        hasNext: neighbors?.call().next ?? false,
       );
 
   /// Órdenes desde la notificación, la pantalla de bloqueo o los auriculares. Pasan por aquí
@@ -109,6 +122,10 @@ class PlayerController extends StateNotifier<PlayerState> {
         await skip(-skipStep);
       case RemoteCommand.forward:
         await skip(skipStep);
+      case RemoteCommand.previous:
+        await onNavigate?.call(-1);
+      case RemoteCommand.next:
+        await onNavigate?.call(1);
     }
   }
 
@@ -127,6 +144,24 @@ class PlayerController extends StateNotifier<PlayerState> {
       case PlayerStatus.loading || PlayerStatus.locked || PlayerStatus.finished:
         break;
       case PlayerStatus.idle || PlayerStatus.paused || PlayerStatus.error:
+        await _start();
+    }
+  }
+
+  /// Empieza desde el principio (cola anterior/siguiente). Un OneListen en pausa pide de
+  /// nuevo permiso y continúa su sesión; uno ya consumido queda bloqueado.
+  Future<void> playFresh() async {
+    if (_busy) return;
+    switch (state.status) {
+      case PlayerStatus.playing || PlayerStatus.loading || PlayerStatus.locked:
+        return;
+      case PlayerStatus.idle ||
+            PlayerStatus.paused ||
+            PlayerStatus.error ||
+            PlayerStatus.finished:
+        _grant = null;
+        state =
+            state.copyWith(status: PlayerStatus.idle, position: Duration.zero);
         await _start();
     }
   }
@@ -220,6 +255,7 @@ class PlayerController extends StateNotifier<PlayerState> {
     if (g == null) return;
     if (!g.oneListen) {
       state = state.copyWith(status: PlayerStatus.finished, position: _total);
+      await onCompleted?.call();
       return;
     }
     try {
@@ -229,6 +265,7 @@ class PlayerController extends StateNotifier<PlayerState> {
     }
     state = state.copyWith(
         status: PlayerStatus.locked, position: _total, message: 'Escuchado');
+    await onCompleted?.call();
   }
 
   /// Corte de red a mitad: se queda en pausa lista para continuar dentro de la ventana de la sesión.
@@ -278,13 +315,38 @@ class PlayerController extends StateNotifier<PlayerState> {
 
 final activePostProvider = StateProvider<String?>((ref) => null);
 
-final playerControllerProvider = StateNotifierProvider.autoDispose
-    .family<PlayerController, PlayerState, Post>((ref, post) {
+final AutoDisposeStateNotifierProviderFamily<PlayerController, PlayerState,
+        Post> playerControllerProvider =
+    StateNotifierProvider.autoDispose
+        .family<PlayerController, PlayerState, Post>((ref, post) {
+  // Pasa a la publicación anterior (-1) o siguiente (1) de la cola, saltando las que
+  // estén bloqueadas o fallen.
+  Future<void> advance(int direction) async {
+    final q = ref.read(playQueueProvider);
+    if (q.current?.id != post.id) return;
+    for (final target in q.candidates(direction)) {
+      await ref.read(playerControllerProvider(target).notifier).playFresh();
+      final st = ref.read(playerControllerProvider(target)).status;
+      if (st != PlayerStatus.locked && st != PlayerStatus.error) return;
+    }
+  }
+
   final ctrl = PlayerController(
     post,
     ref.watch(playbackRepositoryProvider),
     ref.watch(audioEngineFactoryProvider),
-    onStart: () => ref.read(activePostProvider.notifier).state = post.id,
+    onStart: () {
+      ref.read(activePostProvider.notifier).state = post.id;
+      ref.read(playQueueProvider.notifier).select(post);
+    },
+    neighbors: () {
+      final q = ref.read(playQueueProvider);
+      // Solo cuenta si la cola está apuntando a esta publicación.
+      if (q.current?.id != post.id) return (previous: false, next: false);
+      return (previous: q.hasPrevious, next: q.hasNext);
+    },
+    onNavigate: advance,
+    onCompleted: () => advance(1),
   );
   // Una sola publicación suena a la vez: al empezar otra, esta se pausa.
   ref.listen<String?>(activePostProvider, (_, id) {

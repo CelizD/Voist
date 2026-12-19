@@ -143,7 +143,11 @@ class FeedList extends ConsumerWidget {
                     key: ValueKey(page.nextCursor), onVisible: ctrl.loadMore);
               }
               final p = page.items[i];
-              return PostTile(key: ValueKey(p.id), post: p, showAuthor: true);
+              return PostTile(
+                  key: ValueKey(p.id),
+                  post: p,
+                  showAuthor: true,
+                  queue: page.items);
             },
           ),
         );

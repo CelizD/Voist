@@ -70,6 +70,43 @@ void main() {
     expect(find.text('cami · @cami'), findsOneWidget);
   });
 
+  testWidgets(
+      'cola: tocar reproducir en una lista habilita siguiente y anterior en la que suena',
+      (t) async {
+    final feed = FakeFeedRepository()
+      ..pages['following:-'] = [
+        page([item('a', 'Primero'), item('b', 'Segundo')])
+      ];
+    final engines = <FakeEngine>[];
+    await t.pumpWidget(ProviderScope(
+      overrides: [
+        feedRepositoryProvider.overrideWithValue(feed),
+        playbackRepositoryProvider.overrideWithValue(FakePlayback()),
+        audioEngineFactoryProvider.overrideWithValue(() {
+          final e = FakeEngine();
+          engines.add(e);
+          return e;
+        }),
+      ],
+      child: const MaterialApp(home: HomeScreen()),
+    ));
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('player-next')), findsNothing);
+
+    await t.tap(find.byKey(const Key('player-toggle')).first);
+    await t.pump();
+    await t.pump();
+    expect(find.byKey(const Key('player-next')), findsOneWidget);
+    expect(find.byKey(const Key('player-prev')), findsNothing);
+
+    await t.tap(find.byKey(const Key('player-next')));
+    await t.pump();
+    await t.pump();
+    expect(engines.length, 2); // la segunda publicación abrió su reproductor
+    expect(find.byKey(const Key('player-prev')), findsOneWidget);
+    expect(find.byKey(const Key('player-next')), findsNothing);
+  });
+
   testWidgets('Siguiendo vacío invita a explorar', (t) async {
     await pump(t, FakeFeedRepository(), const HomeScreen());
     expect(find.byKey(const Key('feed-empty')), findsOneWidget);

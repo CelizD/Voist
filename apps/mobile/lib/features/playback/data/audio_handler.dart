@@ -12,6 +12,8 @@ class AudioMeta {
     this.artist,
     this.duration,
     this.oneListen = false,
+    this.hasPrevious = false,
+    this.hasNext = false,
   });
 
   final String id;
@@ -23,12 +25,16 @@ class AudioMeta {
 
   /// OneListen: un solo control (reproducir/pausar), sin buscar ni saltar.
   final bool oneListen;
+
+  /// Hay otra publicación antes/después en la cola.
+  final bool hasPrevious;
+  final bool hasNext;
 }
 
 /// Lo que el sistema pide desde la notificación, la pantalla de bloqueo o unos auriculares.
 /// No se ejecuta directo sobre el reproductor: lo decide el controlador, porque continuar un
 /// OneListen exige volver a pedir permiso al servidor.
-enum RemoteCommand { play, pause, rewind, forward }
+enum RemoteCommand { play, pause, rewind, forward, previous, next }
 
 const skipStep = 10;
 
@@ -40,21 +46,34 @@ PlaybackState buildPlaybackState({
   required Duration buffered,
   required double speed,
   required bool oneListen,
+  bool hasPrevious = false,
+  bool hasNext = false,
 }) {
   final play = playing ? MediaControl.pause : MediaControl.play;
-  final controls = oneListen
-      ? [play]
-      : [
-          MediaControl.rewind,
-          play,
-          MediaControl.fastForward,
-        ];
+  final controls = <MediaControl>[
+    if (hasPrevious) MediaControl.skipToPrevious,
+    if (!oneListen) MediaControl.rewind,
+    play,
+    if (!oneListen) MediaControl.fastForward,
+    if (hasNext) MediaControl.skipToNext,
+  ];
+  // Android muestra como máximo tres en la vista compacta: la cola tiene prioridad.
+  final queueNav = hasPrevious || hasNext;
+  final compact = <int>[
+    for (var i = 0; i < controls.length; i++)
+      if (queueNav
+          ? (controls[i] == play ||
+              controls[i] == MediaControl.skipToPrevious ||
+              controls[i] == MediaControl.skipToNext)
+          : true)
+        i,
+  ].take(3).toList();
   return PlaybackState(
     controls: controls,
     // Sin `seek` en los sistemas: en OneListen no se puede retroceder y ni en ilimitado
     // se expone una barra editable para no saltarse el control del controlador.
     systemActions: const {},
-    androidCompactActionIndices: oneListen ? const [0] : const [0, 1, 2],
+    androidCompactActionIndices: compact,
     processingState: const {
       ProcessingState.idle: AudioProcessingState.idle,
       ProcessingState.loading: AudioProcessingState.loading,
@@ -81,6 +100,8 @@ class VoistAudioHandler extends BaseAudioHandler {
   final _remote = StreamController<RemoteCommand>.broadcast();
   Object? _owner;
   bool _oneListen = false;
+  bool _hasPrevious = false;
+  bool _hasNext = false;
 
   /// Quién está sonando ahora; los demás motores ignoran los eventos del reproductor.
   Object? get owner => _owner;
@@ -104,6 +125,8 @@ class VoistAudioHandler extends BaseAudioHandler {
   void claim(Object owner, AudioMeta? meta) {
     _owner = owner;
     _oneListen = meta?.oneListen ?? false;
+    _hasPrevious = meta?.hasPrevious ?? false;
+    _hasNext = meta?.hasNext ?? false;
     if (meta == null) {
       mediaItem.add(null);
     } else {
@@ -138,6 +161,8 @@ class VoistAudioHandler extends BaseAudioHandler {
       buffered: player.bufferedPosition,
       speed: player.speed,
       oneListen: _oneListen,
+      hasPrevious: _hasPrevious,
+      hasNext: _hasNext,
     ));
   }
 
@@ -159,4 +184,10 @@ class VoistAudioHandler extends BaseAudioHandler {
   Future<void> fastForward() async {
     if (!_oneListen) _remote.add(RemoteCommand.forward);
   }
+
+  @override
+  Future<void> skipToPrevious() async => _remote.add(RemoteCommand.previous);
+
+  @override
+  Future<void> skipToNext() async => _remote.add(RemoteCommand.next);
 }

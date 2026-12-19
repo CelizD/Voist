@@ -320,7 +320,7 @@ class _Posts extends ConsumerWidget {
         }
         return Column(
           children: [
-            for (final p in page.items) PostTile(post: p),
+            for (final p in page.items) PostTile(post: p, queue: page.items),
             if (page.nextCursor != null)
               TextButton(
                 key: const Key('load-more'),
@@ -336,12 +336,16 @@ class _Posts extends ConsumerWidget {
 }
 
 class PostTile extends StatelessWidget {
-  const PostTile({super.key, required this.post, this.showAuthor = false});
+  const PostTile(
+      {super.key, required this.post, this.showAuthor = false, this.queue});
 
   final Post post;
 
   /// En los feeds se muestra quién publicó (toca para abrir su perfil).
   final bool showAuthor;
+
+  /// Lista de la que sale esta publicación (cola de reproducción).
+  final List<Post>? queue;
 
   @override
   Widget build(BuildContext context) {
@@ -382,7 +386,7 @@ class PostTile extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 8),
-            PostPlayer(post: post),
+            PostPlayer(post: post, queue: queue),
             const SizedBox(height: 4),
             Text(
               [
