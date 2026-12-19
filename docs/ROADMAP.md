@@ -11,7 +11,11 @@
   - Las URL de `env/staging.json` y `env/prod.json` (`api-staging.voist.app`, `api.voist.app`) son **marcadores**: cámbialas por las reales
   - Pendiente: iOS (esquemas y configuraciones de Xcode con `.xcconfig`, Bundle ID por entorno), firma de release real
 - [x] F00.06 CI (api + mobile)
-- [ ] F00.07 Observabilidad (OpenTelemetry + Sentry)
+- [x] F00.07 Observabilidad (OpenTelemetry + Sentry)
+  - API: `x-request-id` en cada respuesta (respeta el de un proxy si es válido) y una línea JSON de acceso por petición (sin query string: los enlaces de correo llevan tokens; el health check no se registra). Los 5xx/errores inesperados se registran con el id y se envían a Sentry (los 4xx no). Eventos sin cabeceras de credenciales, cuerpo, query, cookies ni correo/IP
+  - Se activan solo con configuración: `SENTRY_DSN` (+ `SENTRY_TRACES_SAMPLE_RATE`, `APP_RELEASE`, `APP_ENV`) y `OTEL_EXPORTER_OTLP_ENDPOINT` (+ `OTEL_SERVICE_NAME`; trazas HTTP/Express por OTLP/HTTP). Sin ellas no hace nada. Comprobado contra un receptor local: llegan el sobre de Sentry y las trazas OTLP
+  - Móvil: paquete Dart `sentry` (sin código nativo) con `--dart-define=SENTRY_DSN=…`; engancha `FlutterError.onError` y `PlatformDispatcher.onError`, no reporta errores esperados (`ApiException`, fallos de red) ni envía usuario ni petición
+  - Pendiente: no se ha probado contra un Sentry ni un colector reales (sin DSN/endpoint); fallos nativos de Android/iOS (exigiría `sentry_flutter` y compilar nativo); métricas OTel y trazas de Prisma/Redis/BullMQ; propagar el `traceparent` del móvil; el worker de audio no está instrumentado; alertas y paneles
 - [x] F00.08 Docker: postgres, redis, minio
 - [x] F00.09 Documentación
 

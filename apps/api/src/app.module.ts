@@ -1,7 +1,7 @@
 import { ChatsModule } from './chats/chats.module';
-import { Module } from '@nestjs/common';
+import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
-import { APP_GUARD } from '@nestjs/core';
+import { APP_FILTER, APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AudioModule } from './audio/audio.module';
 import { AuthModule } from './auth/auth.module';
@@ -14,6 +14,9 @@ import { NotificationsModule } from './notifications/notifications.module';
 import { PlaybackModule } from './playback/playback.module';
 import { PostsModule } from './posts/posts.module';
 import { PrismaModule } from './prisma/prisma.module';
+import { AllExceptionsFilter } from './observability/all-exceptions.filter';
+import { ERROR_REPORTER, SentryErrorReporter } from './observability/error-reporter';
+import { RequestIdMiddleware } from './observability/request-id.middleware';
 
 @Module({
   imports: [
@@ -32,6 +35,14 @@ import { PrismaModule } from './prisma/prisma.module';
     ChatsModule,
     HealthModule,
   ],
-  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
+  providers: [
+    { provide: APP_GUARD, useClass: ThrottlerGuard },
+    { provide: ERROR_REPORTER, useClass: SentryErrorReporter },
+    { provide: APP_FILTER, useClass: AllExceptionsFilter },
+  ],
 })
-export class AppModule {}
+export class AppModule implements NestModule {
+  configure(consumer: MiddlewareConsumer) {
+    consumer.apply(RequestIdMiddleware).forRoutes('*');
+  }
+}

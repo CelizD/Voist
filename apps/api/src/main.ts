@@ -1,8 +1,10 @@
+import './observability/instrument'; // debe cargarse antes que el resto (Sentry / OpenTelemetry)
 import 'reflect-metadata';
 import { NestFactory } from '@nestjs/core';
 import { ValidationPipe, VersioningType } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
+import { observability } from './observability/instrument';
 
 async function bootstrap() {
   const app = await NestFactory.create(AppModule);
@@ -10,6 +12,8 @@ async function bootstrap() {
   app.enableVersioning({ type: VersioningType.URI, defaultVersion: '1' });
   const doc = new DocumentBuilder().setTitle('Voist API').setVersion('1').addBearerAuth().build();
   SwaggerModule.setup('docs', app, SwaggerModule.createDocument(app, doc));
+  app.enableShutdownHooks();
+  process.once('SIGTERM', () => void observability.shutdown());
   await app.listen(process.env.PORT ?? 3000);
 }
 bootstrap();

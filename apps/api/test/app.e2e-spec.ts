@@ -1142,4 +1142,15 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       }
     });
   });
+
+  describe('observabilidad (F00.07)', () => {
+    it('cada respuesta lleva x-request-id y se respeta el que llega bien formado', async () => {
+      const a = await api().get('/v1/health').expect(200);
+      expect(a.headers['x-request-id']).toMatch(/^[0-9a-f-]{36}$/);
+      const b = await api().get('/v1/health').set('x-request-id', 'proxy-id-12345').expect(200);
+      expect(b.headers['x-request-id']).toBe('proxy-id-12345');
+      const c = await api().get('/v1/auth/me').expect(401);
+      expect(c.headers['x-request-id']).toBeDefined(); // también en los errores
+    });
+  });
 });
