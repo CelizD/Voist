@@ -14,13 +14,13 @@ docs/          decisiones de arquitectura
 ## Arranque rápido (API)
 ```bash
 docker compose -f infra/docker-compose.yml up -d   # añade --profile worker para el worker de audio
-cd apps/api && cp .env.example .env && npm install
-npx prisma migrate dev && npm run start:dev
+cd apps/api && cp .env.example .env && npm install   # en Windows: copy .env.example .env (sin .env la API dice «JWT_SECRET no definido»)
+npx prisma migrate deploy && npx prisma generate && npm run start:dev
 # http://localhost:3000/v1/health  ·  http://localhost:3000/docs
 ```
 
 ## App móvil
-Requiere Flutter estable.
+Requiere Flutter estable reciente (Dart ≥ 3.13, Flutter ≥ 3.47); con uno más viejo ejecuta `flutter upgrade`.
 ```bash
 cd apps/mobile && flutter pub get && flutter run --flavor dev --dart-define-from-file=env/dev.json   # entornos: env/*.json
 ```
