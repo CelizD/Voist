@@ -158,6 +158,33 @@ describe('pipeline de audio (API + Redis + S3 + worker + PostgreSQL)', () => {
     await api().get(`${base.split('?')[0]}seg/4.ts?t=${lt}`).expect(429);
   });
 
+  it('recorte: el worker deja solo el tramo elegido y rechaza un recorte fuera del audio', async () => {
+    const auth = { Authorization: `Bearer ${token}` };
+    const bytes = readFileSync(sine('trim10.wav', 10));
+    const up = async (trim: Record<string, number>) => {
+      const created = await api().post('/v1/audio/uploads').set(auth)
+        .send({ purpose: 'POST', contentType: 'audio/wav', sizeBytes: bytes.length, ...trim }).expect(201);
+      await fetch(created.body.uploadUrl, { method: 'PUT', headers: created.body.headers, body: bytes });
+      await api().post(`/v1/audio/uploads/${created.body.id}/complete`).set(auth).expect(200);
+      for (let i = 0; i < 60; i++) {
+        const st = await api().get(`/v1/audio/${created.body.id}`).set(auth).expect(200);
+        if (st.body.status === 'READY' || st.body.status === 'FAILED') return st.body;
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      throw new Error('Timeout');
+    };
+    const ok = await up({ trimStartMs: 2000, trimEndMs: 5000 });
+    expect(ok.status).toBe('READY');
+    expect(ok.durationMs).toBeGreaterThan(2700);
+    expect(ok.durationMs).toBeLessThan(3400);
+    const bad = await up({ trimStartMs: 8000, trimEndMs: 20000 });
+    expect(bad.status).toBe('FAILED');
+    expect(bad.error).toMatch(/Recorte/);
+    // La API rechaza de entrada un recorte absurdo.
+    await api().post('/v1/audio/uploads').set(auth)
+      .send({ purpose: 'POST', contentType: 'audio/wav', sizeBytes: 100, trimStartMs: 5000, trimEndMs: 5100 }).expect(400);
+  });
+
   it('rechaza un archivo que no es audio (FAILED, sin reintentos) y borra el original', async () => {
     const f = join(dir, 'falso.wav');
     writeFileSync(f, 'esto no es audio '.repeat(50));

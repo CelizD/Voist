@@ -10,7 +10,7 @@ import { AudioRejectedError, processAudio, segmentAudio } from './processor';
 
 /** Contrato con la API (apps/api/src/audio/audio.constants.ts). */
 export const QUEUE = 'audio-process';
-export interface AudioJob { assetId: string; rawKey: string; outKey: string; maxSeconds: number; segment?: boolean }
+export interface AudioJob { assetId: string; rawKey: string; outKey: string; maxSeconds: number; segment?: boolean; trimStartMs?: number; trimEndMs?: number }
 export interface AudioJobResult { key: string; durationMs: number; waveform: number[]; segmentsMs?: number[] }
 
 const env = (k: string, d?: string) => {
@@ -28,7 +28,8 @@ const s3 = new S3Client({
 });
 
 async function handle(job: { data: AudioJob }): Promise<AudioJobResult> {
-  const { rawKey, outKey, maxSeconds, segment } = job.data;
+  const { rawKey, outKey, maxSeconds, segment, trimStartMs, trimEndMs } = job.data;
+  const trim = trimStartMs !== undefined && trimEndMs !== undefined ? { startMs: trimStartMs, endMs: trimEndMs } : undefined;
   const dir = await mkdtemp(join(tmpdir(), 'voist-'));
   const input = join(dir, 'in');
   const output = join(dir, 'out.m4a');
@@ -37,7 +38,7 @@ async function handle(job: { data: AudioJob }): Promise<AudioJobResult> {
     await pipeline(obj.Body as Readable, createWriteStream(input));
     let res;
     try {
-      res = await processAudio(input, output, maxSeconds);
+      res = await processAudio(input, output, maxSeconds, trim);
     } catch (e) {
       // Un audio inválido o demasiado largo no mejora al reintentar.
       if (e instanceof AudioRejectedError) throw new UnrecoverableError(e.message);

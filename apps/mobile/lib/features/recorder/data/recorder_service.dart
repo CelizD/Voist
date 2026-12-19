@@ -80,6 +80,7 @@ abstract class PreviewPlayer {
   Future<void> load(String path);
   Future<void> play();
   Future<void> pause();
+  Future<void> seek(Duration position);
   Stream<bool> get playing;
   Stream<Duration> get position;
   Future<void> dispose();
@@ -96,6 +97,9 @@ class JustAudioPreviewPlayer implements PreviewPlayer {
 
   @override
   Future<void> pause() => _p.pause();
+
+  @override
+  Future<void> seek(Duration position) => _p.seek(position);
 
   @override
   Stream<bool> get playing => _p.playingStream;

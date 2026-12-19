@@ -5,6 +5,8 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../shared/waveform_view.dart';
+import '../../drafts/domain/draft.dart';
+import '../../drafts/presentation/trim_sheet.dart';
 import '../../posts/domain/post.dart';
 import '../../posts/presentation/publish_screen.dart';
 import '../data/recorder_service.dart';
@@ -22,7 +24,17 @@ class RecorderScreen extends ConsumerWidget {
         s.status == RecorderStatus.paused;
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Nueva publicación')),
+      appBar: AppBar(
+        title: const Text('Nueva publicación'),
+        actions: [
+          IconButton(
+            key: const Key('open-drafts'),
+            tooltip: 'Borradores',
+            icon: const Icon(Icons.folder_open),
+            onPressed: () => context.push('/drafts'),
+          ),
+        ],
+      ),
       body: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
@@ -119,6 +131,7 @@ class _PreviewCardState extends ConsumerState<_PreviewCard> {
   StreamSubscription<Duration>? _posSub;
   bool _playing = false;
   double _progress = 0;
+  TrimRange? _trim;
   String? _loadError;
 
   @override
@@ -180,6 +193,35 @@ class _PreviewCardState extends ConsumerState<_PreviewCard> {
           ),
         ),
         if (_loadError != null) Text(_loadError!),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            TextButton.icon(
+              key: const Key('preview-trim'),
+              icon: const Icon(Icons.content_cut),
+              label: Text(_trim == null
+                  ? 'Recortar'
+                  : 'Recortado: ${formatDuration(_trim!.start)}–${formatDuration(_trim!.end)}'),
+              onPressed: () async {
+                final r = await showTrimSheet(context,
+                    path: widget.path,
+                    duration: widget.duration,
+                    initial: _trim);
+                if (r != null && mounted) {
+                  setState(() => _trim = effectiveTrim(r, widget.duration));
+                }
+              },
+            ),
+            if (_trim != null)
+              IconButton(
+                key: const Key('preview-untrim'),
+                tooltip: 'Quitar recorte',
+                icon: const Icon(Icons.close),
+                onPressed: () => setState(() => _trim = null),
+              ),
+          ],
+        ),
         const SizedBox(height: 12),
         Row(
           children: [
@@ -196,8 +238,10 @@ class _PreviewCardState extends ConsumerState<_PreviewCard> {
                 key: const Key('preview-continue'),
                 onPressed: () => context.push(
                   '/publish',
-                  extra:
-                      PublishArgs(path: widget.path, duration: widget.duration),
+                  extra: PublishArgs(
+                      path: widget.path,
+                      duration: widget.duration,
+                      trim: _trim),
                 ),
                 child: const Text('Continuar'),
               ),

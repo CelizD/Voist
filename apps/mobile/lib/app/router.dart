@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../features/auth/presentation/auth_controller.dart';
 import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/register_screen.dart';
+import '../features/drafts/presentation/drafts_screen.dart';
 import '../features/feed/presentation/feed_screens.dart';
 import '../features/interactions/presentation/replies_screen.dart';
 import '../features/posts/domain/post.dart';
@@ -55,6 +56,7 @@ final routerProvider = Provider<GoRouter>((ref) {
         path: '/p/:id/replies',
         builder: (_, state) => RepliesScreen(post: state.extra! as Post),
       ),
+      GoRoute(path: '/drafts', builder: (_, __) => const DraftsScreen()),
       GoRoute(
         path: '/publish',
         builder: (_, state) => PublishScreen(args: state.extra! as PublishArgs),

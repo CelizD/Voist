@@ -6,12 +6,23 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:voist/features/posts/data/posts_repository_impl.dart';
+import 'package:voist/features/drafts/data/file_draft_store.dart';
+import 'package:voist/features/drafts/domain/draft.dart';
 import 'package:voist/features/posts/data/upload_service.dart';
 import 'package:voist/features/posts/presentation/publish_screen.dart';
 import 'package:voist/features/recorder/data/recorder_service.dart';
 import 'package:voist/features/recorder/presentation/recorder_screen.dart';
 
 import 'support/fakes.dart';
+
+class _NoDrafts implements DraftStore {
+  @override
+  Future<List<Draft>> list() async => [];
+  @override
+  Future<Draft> save(Draft d) async => d;
+  @override
+  Future<void> delete(String id) async {}
+}
 
 class _FakePreview implements PreviewPlayer {
   @override
@@ -20,6 +31,8 @@ class _FakePreview implements PreviewPlayer {
   Future<void> play() async {}
   @override
   Future<void> pause() async {}
+  @override
+  Future<void> seek(Duration p) async {}
   @override
   Stream<bool> get playing => const Stream.empty();
   @override
@@ -137,6 +150,7 @@ void main() {
         overrides: [
           postsRepositoryProvider.overrideWithValue(posts),
           uploadServiceProvider.overrideWithValue(upload),
+          draftStoreProvider.overrideWithValue(_NoDrafts()),
         ],
         child: MaterialApp.router(routerConfig: router),
       ),
@@ -153,6 +167,7 @@ void main() {
     await tester.pumpAndSettle();
 
     await tester.ensureVisible(find.byKey(const Key('pub-submit')));
+    await tester.pump();
     await tester.tap(find.byKey(const Key('pub-submit')));
     await tester.pumpAndSettle();
 
@@ -175,6 +190,7 @@ void main() {
         overrides: [
           postsRepositoryProvider.overrideWithValue(posts),
           uploadServiceProvider.overrideWithValue(_StubUpload()),
+          draftStoreProvider.overrideWithValue(_NoDrafts()),
         ],
         child: const MaterialApp(
           home: PublishScreen(
@@ -184,6 +200,7 @@ void main() {
       ),
     );
     await tester.ensureVisible(find.byKey(const Key('pub-submit')));
+    await tester.pump();
     await tester.tap(find.byKey(const Key('pub-submit')));
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('pub-error')), findsOneWidget);
@@ -199,6 +216,8 @@ class _StubUpload extends UploadService {
     File file, {
     String purpose = 'POST',
     String contentType = 'audio/mp4',
+    Duration? trimStart,
+    Duration? trimEnd,
     void Function(double progress)? onProgress,
     void Function()? onProcessing,
   }) async =>

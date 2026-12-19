@@ -2,15 +2,37 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../drafts/data/file_draft_store.dart';
+import '../../drafts/domain/draft.dart';
 import '../../profile/presentation/profile_providers.dart';
 import '../domain/post.dart';
 import 'publish_controller.dart';
 
 class PublishArgs {
-  const PublishArgs({required this.path, required this.duration});
+  const PublishArgs({
+    required this.path,
+    required this.duration,
+    this.trim,
+    this.draft,
+  });
+
+  factory PublishArgs.fromDraft(Draft d) => PublishArgs(
+        path: d.audioPath,
+        duration: d.duration,
+        trim: d.trim,
+        draft: d,
+      );
 
   final String path;
+
+  /// Duración del archivo grabado (sin recortar).
   final Duration duration;
+  final TrimRange? trim;
+
+  /// Borrador de origen: se rellena el formulario y se borra al publicar.
+  final Draft? draft;
+
+  Duration get effectiveDuration => trim?.length ?? duration;
 }
 
 class PublishScreen extends ConsumerStatefulWidget {
@@ -23,11 +45,15 @@ class PublishScreen extends ConsumerStatefulWidget {
 }
 
 class _PublishScreenState extends ConsumerState<PublishScreen> {
-  final _title = TextEditingController();
-  final _description = TextEditingController();
-  String? _category;
-  String _audience = 'PUBLIC';
-  bool _oneListen = false;
+  late final _title = TextEditingController(text: widget.args.draft?.title);
+  late final _description =
+      TextEditingController(text: widget.args.draft?.description);
+  late String? _category = widget.args.draft?.category;
+  late String _audience = widget.args.draft?.audience ?? 'PUBLIC';
+  late bool _oneListen = widget.args.draft?.oneListen ?? false;
+  late final String _draftId =
+      widget.args.draft?.id ?? 'd${DateTime.now().microsecondsSinceEpoch}';
+  bool _savingDraft = false;
 
   @override
   void dispose() {
@@ -45,8 +71,39 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
             category: _category,
             audience: _audience,
             oneListen: _oneListen,
+            trim: widget.args.trim,
           ),
         );
+  }
+
+  Future<void> _saveDraft() async {
+    setState(() => _savingDraft = true);
+    try {
+      await ref.read(draftStoreProvider).save(Draft(
+            id: _draftId,
+            audioPath: widget.args.draft?.audioPath ?? widget.args.path,
+            duration: widget.args.duration,
+            updatedAt: DateTime.now(),
+            trim: widget.args.trim,
+            title: _title.text,
+            description: _description.text,
+            category: _category,
+            audience: _audience,
+            oneListen: _oneListen,
+          ));
+      ref.invalidate(draftsProvider);
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(const SnackBar(content: Text('Borrador guardado')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('No se pudo guardar el borrador')));
+      }
+    } finally {
+      if (mounted) setState(() => _savingDraft = false);
+    }
   }
 
   @override
@@ -54,6 +111,13 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
     final s = ref.watch(publishControllerProvider);
     ref.listen(publishControllerProvider, (prev, next) {
       if (next.stage == PublishStage.done) {
+        // Ya publicado: el borrador (y su audio) sobra.
+        ref
+            .read(draftStoreProvider)
+            .delete(_draftId)
+            // Un fallo al limpiar el borrador no debe afectar a lo ya publicado.
+            .catchError((Object _) {})
+            .whenComplete(() => ref.invalidate(draftsProvider));
         ref.invalidate(userPostsProvider);
         context.go('/profile');
       }
@@ -64,7 +128,11 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          Text('Audio de ${formatDuration(widget.args.duration)}'),
+          Text(
+            'Audio de ${formatDuration(widget.args.effectiveDuration)}'
+            '${widget.args.trim != null ? ' (recortado)' : ''}',
+            key: const Key('pub-duration'),
+          ),
           const SizedBox(height: 12),
           TextField(
             key: const Key('pub-title'),
@@ -130,6 +198,12 @@ class _PublishScreenState extends ConsumerState<PublishScreen> {
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
             ),
+          OutlinedButton(
+            key: const Key('pub-save-draft'),
+            onPressed: busy || _savingDraft ? null : _saveDraft,
+            child: const Text('Guardar borrador'),
+          ),
+          const SizedBox(height: 8),
           FilledButton(
             key: const Key('pub-submit'),
             onPressed: busy ? null : _submit,

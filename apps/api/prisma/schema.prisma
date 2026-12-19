@@ -231,6 +231,9 @@ model AudioAsset {
   durationMs Int?
   waveform   Json?
   segmentsMs Int[]            @default([])
+  // Recorte pedido por la app (el worker lo aplica; el original no se conserva).
+  trimStartMs Int?
+  trimEndMs   Int?
   error      String?
   createdAt  DateTime         @default(now())
   owner      User             @relation(fields: [ownerId], references: [id], onDelete: Cascade)

@@ -85,12 +85,29 @@ export function computeWaveform(pcm: Buffer, bars = WAVEFORM_BARS): number[] {
  * F04.09/.11/.12/.13: valida, normaliza el volumen, comprime a AAC mono 64 kbps y genera la forma de onda.
  * Rechaza audios que superen maxSeconds.
  */
-export async function processAudio(input: string, output: string, maxSeconds: number): Promise<ProcessResult> {
+export interface Trim { startMs: number; endMs: number }
+
+/**
+ * Valida el recorte contra la duración real del archivo (la app no es de fiar) y devuelve
+ * [inicio, duración] en segundos. Un fin que pase del final (hasta 0,5 s de margen de medición) se ajusta.
+ */
+export function resolveTrim(trim: Trim, durationSeconds: number): { start: number; length: number } {
+  const start = trim.startMs / 1000;
+  const end = Math.min(trim.endMs / 1000, durationSeconds);
+  if (trim.startMs < 0 || trim.endMs <= trim.startMs || start >= durationSeconds || trim.endMs / 1000 > durationSeconds + 0.5) {
+    throw new AudioRejectedError('Recorte fuera del audio');
+  }
+  if (end - start < 1) throw new AudioRejectedError('El recorte debe durar al menos 1 s');
+  return { start, length: end - start };
+}
+
+export async function processAudio(input: string, output: string, maxSeconds: number, trim?: Trim): Promise<ProcessResult> {
   const duration = await probeDuration(input);
-  if (duration > maxSeconds + 1) throw new AudioRejectedError(`Duración máxima: ${maxSeconds}s`);
+  const cut = trim ? resolveTrim(trim, duration) : undefined;
+  if ((cut ? cut.length : duration) > maxSeconds + 1) throw new AudioRejectedError(`Duración máxima: ${maxSeconds}s`);
 
   await run('ffmpeg', [
-    '-y', '-i', input, '-vn', '-ac', '1', '-ar', '44100',
+    '-y', '-i', input, ...(cut ? ['-ss', String(cut.start), '-t', String(cut.length)] : []), '-vn', '-ac', '1', '-ar', '44100',
     '-af', 'loudnorm=I=-16:TP=-1.5:LRA=11',
     '-c:a', 'aac', '-b:a', '64k', '-movflags', '+faststart', output,
   ]);

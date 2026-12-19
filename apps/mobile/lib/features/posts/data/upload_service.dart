@@ -38,6 +38,8 @@ class UploadService {
     File file, {
     String purpose = 'POST',
     String contentType = 'audio/mp4',
+    Duration? trimStart,
+    Duration? trimEnd,
     void Function(double progress)? onProgress,
     void Function()? onProcessing,
   }) async {
@@ -48,6 +50,11 @@ class UploadService {
         'purpose': purpose,
         'contentType': contentType,
         'sizeBytes': bytes.length,
+        // El recorte lo aplica el servidor al procesar; el original no se conserva.
+        if (trimStart != null && trimEnd != null) ...{
+          'trimStartMs': trimStart.inMilliseconds,
+          'trimEndMs': trimEnd.inMilliseconds,
+        },
       });
       final id = created.data!['id'] as String;
       final headers = (created.data!['headers'] as Map).cast<String, dynamic>();

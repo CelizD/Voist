@@ -238,6 +238,8 @@ class _FakeUpload extends UploadService {
     File file, {
     String purpose = 'POST',
     String contentType = 'audio/mp4',
+    Duration? trimStart,
+    Duration? trimEnd,
     void Function(double progress)? onProgress,
     void Function()? onProcessing,
   }) async {

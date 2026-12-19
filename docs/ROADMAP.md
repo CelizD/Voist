@@ -36,7 +36,7 @@ Flujo: la app pide URL firmada (`POST /v1/audio/uploads`) → sube directo al bu
 - [x] F04.12 forma de onda (64 barras) · F04.13 normalización de volumen (loudnorm)
 - [x] F04.14 almacenamiento privado (el original se borra siempre)
 - [x] Límites del plan: post 5 min, respuesta 2, mensaje 5, bio de voz 30 s
-- [ ] F04.01–.08, .15 (cliente Flutter: permisos, grabación con `record`, recorte, borradores en Drift, interrupciones, progreso de subida)
+- [x] F04.06 recorte y F04.08 borradores (ver «Recorte y borradores» abajo); el resto del cliente de F04 ya estaba hecho
 - [ ] Pendiente: probar el flujo completo contra MinIO y PostgreSQL reales; asociar `AudioAsset` a publicaciones (F05) y a `voiceBioKey` (F03.05).
 
 ## F05 Publicaciones de voz (API)
@@ -58,8 +58,15 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Perfil propio y ajeno: seguir/solicitar, editar, publicaciones paginadas con onda
 - [x] Grabadora (F04.01–.05, .07, .15 parcial): permiso, onda en vivo, pausa/reanudar, límite de 5 min, vista previa, repetir
 - [x] Publicar (F05): título, descripción, categoría, audiencia, OneListen; subida con progreso, sondeo del procesamiento, reintento sin volver a subir
-- [ ] Pendiente en el cliente: recorte de audio (F04.06), borradores locales con Drift (F04.08), botones de Google/Apple (requieren SDK nativo y tus credenciales), feed (F07), reproductor (F06)
+- [ ] Pendiente en el cliente: botones de Google/Apple (requieren SDK nativo y tus credenciales), feed (F07), reproductor (F06)
 - Android: minSdk 24; `http://10.0.2.2` solo en debug (cleartext). iOS: `NSMicrophoneUsageDescription`. **No se ha compilado un APK/IPA ni probado en un dispositivo** (el CI hace format/analyze/test).
+
+## Recorte y borradores (F04.06 / F04.08)
+- [x] Recorte: la hoja de recorte (RangeSlider, mínimo 1 s, «escuchar selección» que salta al inicio y para al final) se abre desde la vista previa; el tramo viaja en la creación de la subida (`trimStartMs`/`trimEndMs`) y **lo aplica el worker con FFmpeg** al procesar. El servidor valida de entrada (par completo, ≥1 s, ≤ límite del propósito) y el worker vuelve a validar contra la duración real (la app no es de fiar); el límite de duración se aplica al audio ya recortado; un recorte fuera del audio deja el audio en FAILED. Migración `0008_trim`
+- [x] Borradores: se guardan desde «Publicar» (audio copiado a la carpeta de la app + JSON con título, descripción, categoría, audiencia, OneListen y recorte), lista en `/drafts` (botón en la grabadora), abrir rellena el formulario, borrar con confirmación, y se borran solos al publicar; si publicar falla se conservan. Escritura atómica y listado que ignora JSON dañado o sin audio
+- [x] Pruebas: 3 unitarias en la API, 2 en el worker (FFmpeg real), 1 e2e con worker + MinIO, y 18 de Flutter (104 en total; E/S de archivos reales en las del almacén)
+- [ ] Desviación del plan: los borradores usan un archivo JSON por borrador y no Drift/SQLite (pocos registros, sin consultas; evita generación de código). Si el plan exige Drift, se migra el almacén (la interfaz `DraftStore` ya lo aísla)
+- [ ] El recorte se aplica en el servidor: se sube el audio completo y el original no se conserva; no hay recorte de forma de onda ni zoom, y el audio de una respuesta (REPLY) aún no se puede recortar desde la app
 
 ## F06 Reproducción y OneListen (API + worker)
 - [x] `POST /v1/posts/:id/play`: autoriza con la misma regla de visibilidad que el resto; modo ilimitado → URL firmada de 5 min y alta en el historial (el contador sube una vez por persona); el autor siempre escucha sin límite

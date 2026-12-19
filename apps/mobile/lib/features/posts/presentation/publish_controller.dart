@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../core/network/api_client.dart';
+import '../../drafts/domain/draft.dart';
 import '../data/posts_repository_impl.dart';
 import '../data/upload_service.dart';
 
@@ -37,6 +38,7 @@ class PublishRequest {
     this.category,
     this.audience = 'PUBLIC',
     this.oneListen = false,
+    this.trim,
   });
 
   final String path;
@@ -45,6 +47,7 @@ class PublishRequest {
   final String? category;
   final String audience;
   final bool oneListen;
+  final TrimRange? trim;
 }
 
 final publishControllerProvider =
@@ -63,6 +66,8 @@ class PublishController extends AutoDisposeNotifier<PublishState> {
         state = const PublishState(stage: PublishStage.uploading);
         final res = await ref.read(uploadServiceProvider).upload(
               File(r.path),
+              trimStart: r.trim?.start,
+              trimEnd: r.trim?.end,
               onProgress: (p) => state =
                   PublishState(stage: PublishStage.uploading, progress: p),
               onProcessing: () =>

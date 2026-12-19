@@ -3,7 +3,7 @@ import { mkdtempSync, existsSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { readdirSync } from 'fs';
-import { AudioRejectedError, computeWaveform, parseSegmentDurations, processAudio, segmentAudio } from './processor';
+import { AudioRejectedError, computeWaveform, parseSegmentDurations, processAudio, resolveTrim, segmentAudio } from './processor';
 
 const dir = mkdtempSync(join(tmpdir(), 'voist-audio-'));
 const sine = (name: string, seconds: number) => {
@@ -60,5 +60,29 @@ describe('segmentAudio (F06)', () => {
     expect(segs[0]).toBeGreaterThan(3500);
     expect(segs[0]).toBeLessThan(4500);
     expect(Math.abs(segs.reduce((a, b) => a + b, 0) - res.durationMs)).toBeLessThan(300);
+  });
+});
+
+describe('recorte (F04.06)', () => {
+  it('resolveTrim valida contra la duración real', () => {
+    expect(resolveTrim({ startMs: 1000, endMs: 4000 }, 10)).toEqual({ start: 1, length: 3 });
+    expect(resolveTrim({ startMs: 8000, endMs: 10300 }, 10).length).toBeCloseTo(2, 5); // pasa 0,3 s: se ajusta
+    for (const t of [
+      { startMs: -1, endMs: 3000 }, { startMs: 3000, endMs: 3000 }, { startMs: 2000, endMs: 2500 }, // < 1 s
+      { startMs: 0, endMs: 11000 }, { startMs: 10000, endMs: 12000 },
+    ]) expect(() => resolveTrim(t, 10)).toThrow(AudioRejectedError);
+  });
+  it('recorta de verdad: la salida dura lo elegido y el límite se aplica al recortado', async () => {
+    const out = join(dir, 'trim.m4a');
+    const res = await processAudio(sine('t.wav', 10), out, 30, { startMs: 2000, endMs: 5000 });
+    expect(res.durationMs).toBeGreaterThan(2700);
+    expect(res.durationMs).toBeLessThan(3400);
+    // 10 s sin recorte superan el límite de 5 s; recortado a 3 s sí cabe.
+    await expect(processAudio(sine('t2.wav', 10), join(dir, 'x.m4a'), 5)).rejects.toBeInstanceOf(AudioRejectedError);
+    const ok = await processAudio(sine('t3.wav', 10), join(dir, 'y.m4a'), 5, { startMs: 0, endMs: 3000 });
+    expect(ok.durationMs).toBeLessThan(3500);
+    await expect(
+      processAudio(sine('t4.wav', 10), join(dir, 'z.m4a'), 30, { startMs: 5000, endMs: 20000 }),
+    ).rejects.toBeInstanceOf(AudioRejectedError);
   });
 });

@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException, OnModuleInit } from '@nestjs/common';
 import { ProcessingStatus } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
-import { AudioJobResult, MAX_SECONDS, MAX_UPLOAD_BYTES } from './audio.constants';
+import { AudioJobResult, MAX_SECONDS, MAX_UPLOAD_BYTES, MIN_TRIM_MS } from './audio.constants';
 import { AudioQueue } from './audio.queue';
 import { CreateUploadDto } from './dto/audio.dto';
 import { StorageService } from './storage.service';
@@ -24,8 +24,18 @@ export class AudioService implements OnModuleInit {
 
   /** F04.10: la app sube directo al almacenamiento con una URL firmada de un solo objeto y tamaño exacto. */
   async createUpload(ownerId: string, dto: CreateUploadDto) {
+    const { trimStartMs, trimEndMs } = dto;
+    if ((trimStartMs === undefined) !== (trimEndMs === undefined)) {
+      throw new BadRequestException('El recorte necesita inicio y fin');
+    }
+    if (trimStartMs !== undefined && trimEndMs! - trimStartMs < MIN_TRIM_MS) {
+      throw new BadRequestException('El recorte debe durar al menos 1 s');
+    }
+    if (trimStartMs !== undefined && trimEndMs! - trimStartMs > MAX_SECONDS[dto.purpose] * 1000) {
+      throw new BadRequestException(`El audio recortado no puede pasar de ${MAX_SECONDS[dto.purpose]} s`);
+    }
     const asset = await this.prisma.audioAsset.create({
-      data: { ownerId, purpose: dto.purpose, rawKey: 'pending', sizeBytes: dto.sizeBytes },
+      data: { ownerId, purpose: dto.purpose, rawKey: 'pending', sizeBytes: dto.sizeBytes, trimStartMs, trimEndMs },
     });
     const rawKey = `raw/${ownerId}/${asset.id}`;
     await this.prisma.audioAsset.update({ where: { id: asset.id }, data: { rawKey } });
@@ -58,6 +68,9 @@ export class AudioService implements OnModuleInit {
       maxSeconds: MAX_SECONDS[asset.purpose],
       // Solo las publicaciones se sirven por fragmentos (OneListen, F06).
       ...(asset.purpose === 'POST' ? { segment: true } : {}),
+      ...(asset.trimStartMs !== null && asset.trimEndMs !== null
+        ? { trimStartMs: asset.trimStartMs, trimEndMs: asset.trimEndMs }
+        : {}),
     });
     return this.view(updated);
   }

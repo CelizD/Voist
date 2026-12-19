@@ -65,4 +65,36 @@ describe('AudioService', () => {
     await svc.applyFailure('a1', 'Duración máxima: 30s');
     expect(prisma.audioAsset.updateMany.mock.calls[1][0].data).toMatchObject({ status: 'FAILED' });
   });
+
+  describe('recorte', () => {
+    const up = (extra: object, purpose = 'POST') =>
+      ({ purpose, contentType: 'audio/mp4', sizeBytes: 1000, ...extra }) as any;
+
+    it('guarda el recorte y lo pasa al worker', async () => {
+      const { prisma, storage, queue, svc } = setup();
+      await svc.createUpload('u1', up({ trimStartMs: 2000, trimEndMs: 9000 }));
+      expect(prisma.audioAsset.create.mock.calls[0][0].data).toMatchObject({ trimStartMs: 2000, trimEndMs: 9000 });
+      prisma.audioAsset.findUnique.mockResolvedValue(asset({ purpose: 'POST', trimStartMs: 2000, trimEndMs: 9000 }));
+      storage.size.mockResolvedValue(1000);
+      await svc.complete('u1', 'a1');
+      expect(queue.enqueue).toHaveBeenCalledWith(expect.objectContaining({ trimStartMs: 2000, trimEndMs: 9000, segment: true }));
+    });
+
+    it('sin recorte no manda campos de recorte', async () => {
+      const { prisma, storage, queue, svc } = setup();
+      prisma.audioAsset.findUnique.mockResolvedValue(asset({ trimStartMs: null, trimEndMs: null }));
+      storage.size.mockResolvedValue(1000);
+      await svc.complete('u1', 'a1');
+      expect(queue.enqueue.mock.calls[0][0]).not.toHaveProperty('trimStartMs');
+    });
+
+    it('rechaza recortes incompletos, de menos de 1 s o más largos que el límite del propósito', async () => {
+      const { svc } = setup();
+      await expect(svc.createUpload('u1', up({ trimStartMs: 1000 }))).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.createUpload('u1', up({ trimStartMs: 1000, trimEndMs: 1500 }))).rejects.toBeInstanceOf(BadRequestException);
+      // Bio de voz: máx. 30 s
+      await expect(svc.createUpload('u1', up({ trimStartMs: 0, trimEndMs: 31_000 }, 'VOICE_BIO'))).rejects.toBeInstanceOf(BadRequestException);
+      await expect(svc.createUpload('u1', up({ trimStartMs: 0, trimEndMs: 30_000 }, 'VOICE_BIO'))).resolves.toBeDefined();
+    });
+  });
 });
