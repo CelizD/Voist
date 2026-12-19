@@ -1,8 +1,9 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
 import { NotificationType, Prisma, PushPlatform } from '@prisma/client';
 import { postVisibleWhere } from '../posts/visibility';
 import { PrismaService } from '../prisma/prisma.service';
 import { PUSH_SENDER, PushMessage, PushSender } from './push';
+import { CATEGORY_OF, DEFAULT_PREFS, PrefCategory, Prefs, inQuietHours } from './prefs';
 
 const ACTOR_SELECT = { id: true, username: true, displayName: true } satisfies Prisma.UserSelect;
 const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 20, 1), 50);
@@ -32,9 +33,36 @@ export class NotificationsService {
    * Crea el aviso (una sola vez por motivo) y lo envía por push. Nunca rompe la acción que lo origina:
    * un fallo aquí solo se registra.
    */
+  /** Preferencias de una persona (por defecto, todo activado). */
+  async getPrefs(userId: string): Promise<Prefs> {
+    const row = await this.prisma.notificationPreference.findUnique({ where: { userId } });
+    return row ? { ...DEFAULT_PREFS, ...row } : { ...DEFAULT_PREFS };
+  }
+
+  /** Guarda solo lo que llega (parcial) y devuelve el resultado completo. */
+  async setPrefs(userId: string, patch: Partial<Prefs>): Promise<Prefs> {
+    const given = Object.fromEntries(Object.entries(patch).filter(([, v]) => v !== undefined)); // «no enviado» ≠ «quitar»
+    const merged = { ...(await this.getPrefs(userId)), ...given } as Prefs;
+    if ((merged.quietStart == null) !== (merged.quietEnd == null)) {
+      throw new BadRequestException('El horario de silencio necesita inicio y fin (o ninguno)');
+    }
+    const { follows, likes, replies, mentions, messages, push, quietStart, quietEnd, utcOffsetMin } = merged;
+    const data = { follows, likes, replies, mentions, messages, push, quietStart, quietEnd, utcOffsetMin };
+    await this.prisma.notificationPreference.upsert({ where: { userId }, create: { userId, ...data }, update: data });
+    return merged;
+  }
+
+  /** `true` si el push debe callar ahora (apagado, o dentro del horario de silencio). */
+  private pushMuted(p: Prefs) {
+    return !p.push || inQuietHours(p);
+  }
+
   async notify(n: NotifyInput): Promise<void> {
     try {
       if (n.userId === n.actorId) return;
+      // Si apagó esta familia de avisos, no se crea ni en la bandeja.
+      const prefs = await this.getPrefs(n.userId);
+      if (!prefs[CATEGORY_OF[n.type] as PrefCategory]) return;
       // Sin avisos entre personas bloqueadas ni de quien la persona silenció.
       const [blocked, muted] = await Promise.all([
         this.prisma.block.count({ where: { OR: [{ blockerId: n.userId, blockedId: n.actorId }, { blockerId: n.actorId, blockedId: n.userId }] } }),
@@ -45,7 +73,7 @@ export class NotificationsService {
         data: [{ userId: n.userId, actorId: n.actorId, type: n.type, postId: n.postId, replyId: n.replyId, dedupeKey: dedupeKey(n) }],
         skipDuplicates: true,
       });
-      if (created.count === 1) void this.sendPush(n);
+      if (created.count === 1 && !this.pushMuted(prefs)) void this.sendPush(n);
     } catch (e) {
       this.log.warn(`No se pudo crear el aviso: ${(e as Error).message}`);
     }
@@ -58,6 +86,8 @@ export class NotificationsService {
   async pushMessage(recipientId: string, senderId: string, conversationId: string): Promise<void> {
     try {
       if (!this.push.enabled || recipientId === senderId) return;
+      const prefs = await this.getPrefs(recipientId);
+      if (!prefs.messages || this.pushMuted(prefs)) return;
       const [blocked, muted, actor] = await Promise.all([
         this.prisma.block.count({ where: { OR: [{ blockerId: recipientId, blockedId: senderId }, { blockerId: senderId, blockedId: recipientId }] } }),
         this.prisma.mute.count({ where: { muterId: recipientId, mutedId: senderId } }),

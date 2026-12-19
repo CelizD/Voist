@@ -11,6 +11,7 @@ import '../features/interactions/presentation/replies_screen.dart';
 import '../features/interactions/presentation/saved_screen.dart';
 import '../features/chats/domain/chats.dart';
 import '../features/chats/presentation/chats_screens.dart';
+import '../features/notifications/presentation/notification_settings_screen.dart';
 import '../features/notifications/presentation/notifications_screen.dart';
 import '../features/playback/presentation/history_screen.dart';
 import '../features/posts/domain/post.dart';
@@ -77,8 +78,14 @@ final routerProvider = Provider<GoRouter>((ref) {
             ThreadScreen(replyId: state.pathParameters['id']!),
       ),
       GoRoute(
+          path: '/notifications/settings',
+          builder: (_, __) => const NotificationSettingsScreen()),
+      GoRoute(
           path: '/notifications',
           builder: (_, __) => const NotificationsScreen()),
+      GoRoute(
+          path: '/chats/requests',
+          builder: (_, __) => const ChatRequestsScreen()),
       GoRoute(
         path: '/chats/:id',
         builder: (_, state) => ChatScreen(

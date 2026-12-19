@@ -32,18 +32,41 @@ class ChatsRepositoryImpl implements ChatsRepository {
       });
 
   @override
+  Future<ConversationPage> requests({String? cursor}) => _guard(() async {
+        final r = await _dio.get<Map<String, dynamic>>(
+            '/conversations/requests',
+            queryParameters: {
+              'limit': 30,
+              if (cursor != null) 'cursor': cursor
+            });
+        return ConversationPage.fromJson(r.data!);
+      });
+
+  @override
+  Future<void> accept(String conversationId) =>
+      _guard(() => _dio.post<Object>('/conversations/$conversationId/accept'));
+
+  @override
+  Future<void> decline(String conversationId) =>
+      _guard(() => _dio.post<Object>('/conversations/$conversationId/decline'));
+
+  @override
   Future<int> unreadCount() => _guard(() async {
         final r =
             await _dio.get<Map<String, dynamic>>('/conversations/unread-count');
-        return (r.data!['count'] as num).toInt();
+        return (r.data!['count'] as num).toInt() +
+            ((r.data!['requests'] as num?)?.toInt() ?? 0);
       });
 
   @override
   Future<ConversationSummary> open(String username) => _guard(() async {
         final r = await _dio.post<Map<String, dynamic>>('/conversations',
             data: {'username': username});
-        return ConversationSummary.fromJson(
-            {'id': r.data!['id'], 'with': r.data!['with']});
+        return ConversationSummary.fromJson({
+          'id': r.data!['id'],
+          'with': r.data!['with'],
+          'state': r.data!['state']
+        });
       });
 
   @override

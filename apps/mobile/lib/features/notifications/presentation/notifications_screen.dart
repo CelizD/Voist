@@ -48,7 +48,14 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> {
           () => ref.read(notificationsProvider.notifier).markAllRead());
     }
     return Scaffold(
-      appBar: AppBar(title: const Text('Avisos')),
+      appBar: AppBar(title: const Text('Avisos'), actions: [
+        IconButton(
+          key: const Key('notif-settings'),
+          tooltip: 'Preferencias de avisos',
+          icon: const Icon(Icons.tune),
+          onPressed: () => context.push('/notifications/settings'),
+        ),
+      ]),
       body: s.when(
         loading: () => const Center(child: CircularProgressIndicator()),
         error: (e, _) => Center(

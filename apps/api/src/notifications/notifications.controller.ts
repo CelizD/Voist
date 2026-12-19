@@ -1,6 +1,6 @@
-import { Body, Controller, Delete, Get, HttpCode, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Post, Put, Query, Req, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { ArrayMaxSize, IsArray, IsIn, IsOptional, IsString, IsUUID, Length } from 'class-validator';
+import { ArrayMaxSize, IsArray, IsBoolean, IsIn, IsInt, IsOptional, IsString, IsUUID, Length, Max, Min, ValidateIf } from 'class-validator';
 import { JwtAuthGuard } from '../auth/auth.guard';
 import { PageDto } from '../profiles/dto/profiles.dto';
 import { NotificationsService } from './notifications.service';
@@ -10,6 +10,20 @@ type Req_ = { user: { sub: string } };
 class ReadDto {
   @ApiProperty({ required: false, description: 'Sin ids marca todos' })
   @IsOptional() @IsArray() @ArrayMaxSize(100) @IsUUID('all', { each: true }) ids?: string[];
+}
+
+class PrefsDto {
+  @IsOptional() @IsBoolean() follows?: boolean;
+  @IsOptional() @IsBoolean() likes?: boolean;
+  @IsOptional() @IsBoolean() replies?: boolean;
+  @IsOptional() @IsBoolean() mentions?: boolean;
+  @IsOptional() @IsBoolean() messages?: boolean;
+  @IsOptional() @IsBoolean() push?: boolean;
+  @ApiProperty({ required: false, nullable: true, description: 'Minutos desde medianoche (hora local); null lo quita' })
+  @IsOptional() @ValidateIf((_, v) => v !== null) @IsInt() @Min(0) @Max(1439) quietStart?: number | null;
+  @IsOptional() @ValidateIf((_, v) => v !== null) @IsInt() @Min(0) @Max(1439) quietEnd?: number | null;
+  @ApiProperty({ required: false, description: 'Minutos de diferencia con UTC de su hora local' })
+  @IsOptional() @IsInt() @Min(-840) @Max(840) utcOffsetMin?: number;
 }
 
 class DeviceDto {
@@ -31,6 +45,11 @@ export class NotificationsController {
   @Get() list(@Req() req: Req_, @Query() q: PageDto) { return this.svc.list(req.user.sub, q.cursor, q.limit); }
 
   @Get('unread-count') unread(@Req() req: Req_) { return this.svc.unreadCount(req.user.sub); }
+
+  @Get('preferences') prefs(@Req() req: Req_) { return this.svc.getPrefs(req.user.sub); }
+
+  @Put('preferences')
+  setPrefs(@Req() req: Req_, @Body() dto: PrefsDto) { return this.svc.setPrefs(req.user.sub, { ...dto }); }
 
   @Post('read') @HttpCode(204)
   async read(@Req() req: Req_, @Body() dto: ReadDto) { await this.svc.markRead(req.user.sub, dto.ids); }

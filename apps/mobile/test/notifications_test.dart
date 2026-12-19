@@ -46,6 +46,26 @@ class FakeNotifications implements NotificationsRepository {
         [for (final i in items) AppNotification.fromJson(i)], null);
   }
 
+  NotificationPrefs prefs = const NotificationPrefs();
+  Object? prefsError;
+  final List<NotificationPrefs> savedPrefs = [];
+  int? lastOffset;
+
+  @override
+  Future<NotificationPrefs> preferences() async {
+    if (prefsError != null) throw prefsError!;
+    return prefs;
+  }
+
+  @override
+  Future<NotificationPrefs> savePreferences(NotificationPrefs p,
+      {required int utcOffsetMin}) async {
+    if (prefsError != null) throw prefsError!;
+    savedPrefs.add(p);
+    lastOffset = utcOffsetMin;
+    return prefs = p;
+  }
+
   @override
   Future<int> unreadCount() async => unread;
 

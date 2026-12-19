@@ -96,6 +96,7 @@ describe('buildPushSenderFromEnv', () => {
 describe('NotificationsService + push', () => {
   const setup = (result: 'sent' | 'invalid-token' | 'failed') => {
     const prisma: any = {
+      notificationPreference: { findUnique: jest.fn().mockResolvedValue(null) },
       block: { count: jest.fn().mockResolvedValue(0) },
       mute: { count: jest.fn().mockResolvedValue(0) },
       notification: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },

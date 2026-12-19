@@ -1,7 +1,7 @@
 import {
-  BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException,
+  BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, NotFoundException,
 } from '@nestjs/common';
-import { Prisma, ProcessingStatus } from '@prisma/client';
+import { Prisma, ProcessingStatus, RequestStatus } from '@prisma/client';
 import { StorageService } from '../audio/storage.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -10,9 +10,22 @@ const USER_SELECT = { id: true, username: true, displayName: true } satisfies Pr
 const MESSAGE_URL_TTL_S = 300;
 export const MAX_MESSAGES_PER_DAY = 300;
 export const MAX_NEW_CONVERSATIONS_PER_DAY = 20;
+/** Mensajes que se pueden mandar mientras la solicitud sigue sin aceptar. */
+export const MAX_REQUEST_MESSAGES = 3;
 const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 30, 1), 50);
 
-type Conv = { id: string; userAId: string; userBId: string; lastReadAtA: Date | null; lastReadAtB: Date | null };
+type Conv = {
+  id: string; userAId: string; userBId: string; lastReadAtA: Date | null; lastReadAtB: Date | null;
+  lastMessageAt: Date | null; requestStatus: RequestStatus; requesterId: string | null;
+};
+
+/** Cómo ve esta persona la conversación. `DECLINED` solo lo ve quien la rechazó; quien escribió sigue viendo «enviada». */
+export type ChatState = 'ACTIVE' | 'REQUEST_SENT' | 'REQUEST_RECEIVED' | 'REQUEST_DECLINED';
+export const chatState = (c: Pick<Conv, 'requestStatus' | 'requesterId'>, me: string): ChatState => {
+  if (c.requestStatus === 'NONE') return 'ACTIVE';
+  if (c.requesterId === me) return 'REQUEST_SENT';
+  return c.requestStatus === 'PENDING' ? 'REQUEST_RECEIVED' : 'REQUEST_DECLINED';
+};
 
 /** Chats de voz 1 a 1: solo mensajes de audio (propósito MESSAGE, ≤ 300 s). */
 @Injectable()
@@ -71,7 +84,7 @@ export class ChatsService {
       }
       conv = await this.prisma.conversation.upsert({ where: { userAId_userBId: pair }, create: pair, update: {} });
     }
-    return { id: conv.id, with: target };
+    return { id: conv.id, with: target, state: chatState(conv, userId) };
   }
 
   private unreadWhere(c: Conv, me: string): Prisma.MessageWhereInput {
@@ -82,11 +95,24 @@ export class ChatsService {
     };
   }
 
-  /** Mis conversaciones con mensajes, las más recientes primero, con el último mensaje y lo no leído. */
+  /** Mis conversaciones con mensajes (sin las solicitudes que me han hecho), las más recientes primero. */
   async list(userId: string, cursor?: string, limit?: number) {
+    return this.page(userId, {
+      // Una solicitud recibida (pendiente o rechazada) vive en su propia bandeja.
+      NOT: { AND: [{ requestStatus: { in: ['PENDING', 'DECLINED'] } }, { requesterId: { not: userId } }] },
+    }, cursor, limit);
+  }
+
+  /** Solicitudes de mensaje que me han hecho y aún no he aceptado ni rechazado. */
+  async requests(userId: string, cursor?: string, limit?: number) {
+    return this.page(userId, { requestStatus: 'PENDING', requesterId: { not: userId } }, cursor, limit);
+  }
+
+  private async page(userId: string, extra: Prisma.ConversationWhereInput, cursor?: string, limit?: number) {
     const take = clampLimit(limit);
     const rows = await this.prisma.conversation.findMany({
       where: {
+        AND: [extra],
         lastMessageAt: { not: null },
         OR: [{ userAId: userId }, { userBId: userId }],
         // Sin cuentas eliminadas ni personas bloqueadas en ningún sentido.
@@ -107,7 +133,7 @@ export class ChatsService {
         this.prisma.message.count({ where: this.unreadWhere(c, userId) }),
       ]);
       return {
-        id: c.id, with: c.userAId === userId ? c.userB : c.userA, unread,
+        id: c.id, with: c.userAId === userId ? c.userB : c.userA, unread, state: chatState(c, userId),
         lastMessage: last ? { id: last.id, mine: last.senderId === userId, durationMs: last.durationMs, createdAt: last.createdAt } : null,
         lastMessageAt: c.lastMessageAt,
       };
@@ -124,15 +150,22 @@ export class ChatsService {
       },
     });
     const visible = [];
+    let requests = 0;
     for (const c of convs) {
       const o = this.other(c, userId);
       const ok = await this.prisma.user.count({
         where: { id: o, deletedAt: null, blocksMade: { none: { blockedId: userId } }, blockedBy: { none: { blockerId: userId } } },
       });
-      if (ok) visible.push(c);
+      if (!ok) continue;
+      // Las solicitudes recibidas no suman a lo no oído: se cuentan aparte.
+      if (c.requestStatus !== 'NONE' && c.requesterId !== userId) {
+        if (c.requestStatus === 'PENDING') requests++;
+        continue;
+      }
+      visible.push(c);
     }
     const counts = await Promise.all(visible.map((c) => this.prisma.message.count({ where: this.unreadWhere(c, userId) })));
-    return { count: counts.reduce((a, b) => a + b, 0) };
+    return { count: counts.reduce((a, b) => a + b, 0), requests };
   }
 
   /** Mensajes, los más nuevos primero (la app los invierte); el cursor trae los anteriores. */
@@ -146,13 +179,27 @@ export class ChatsService {
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
     const items = rows.slice(0, take).map((m) => this.view(m, userId));
-    return { items, nextCursor: rows.length > take ? items[items.length - 1].id : null };
+    return { items, nextCursor: rows.length > take ? items[items.length - 1].id : null, state: chatState(c, userId) };
   }
 
   async send(userId: string, conversationId: string, assetId: string) {
     const c = await this.mine(userId, conversationId);
     const otherId = this.other(c, userId);
     if (await this.isBlocked(userId, otherId)) throw new ForbiddenException('No puedes enviar mensajes a esta persona');
+    // Solicitudes de mensaje: quien escribe a quien no le sigue queda «pendiente» y con tope hasta que acepten.
+    const awaiting = c.requestStatus !== 'NONE' && c.requesterId === userId;
+    if (awaiting && c.requestStatus === 'DECLINED') throw new ForbiddenException('No puedes enviar mensajes a esta persona');
+    if (awaiting) {
+      const sent = await this.prisma.message.count({ where: { conversationId, senderId: userId, deletedAt: null } });
+      if (sent >= MAX_REQUEST_MESSAGES) throw new ForbiddenException('Espera a que acepte tu solicitud antes de enviar más mensajes');
+    }
+    let nextRequest: { requestStatus: RequestStatus; requesterId: string | null } | null = null;
+    if (c.requestStatus !== 'NONE' && c.requesterId !== userId) {
+      nextRequest = { requestStatus: 'NONE', requesterId: null }; // contestar equivale a aceptar
+    } else if (c.requestStatus === 'NONE' && !c.lastMessageAt) {
+      const follows = await this.prisma.follow.count({ where: { followerId: otherId, followingId: userId, status: 'ACCEPTED' } });
+      if (follows === 0) nextRequest = { requestStatus: 'PENDING', requesterId: userId };
+    }
     const asset = await this.prisma.audioAsset.findUnique({ where: { id: assetId } });
     if (!asset || asset.ownerId !== userId || asset.purpose !== 'MESSAGE') throw new BadRequestException('Audio no válido');
     if (asset.status !== ProcessingStatus.READY || !asset.key || !asset.durationMs) {
@@ -175,18 +222,37 @@ export class ChatsService {
         // Quien envía ya "leyó" hasta aquí.
         await tx.conversation.update({
           where: { id: conversationId },
-          data: { lastMessageAt: m.createdAt, ...(c.userAId === userId ? { lastReadAtA: m.createdAt } : { lastReadAtB: m.createdAt }) },
+          data: { lastMessageAt: m.createdAt, ...(nextRequest ?? {}), ...(c.userAId === userId ? { lastReadAtA: m.createdAt } : { lastReadAtB: m.createdAt }) },
         });
         return m;
       });
-      await this.notifications.pushMessage(otherId, userId, conversationId);
-      return this.view(msg, userId);
+      // Una solicitud no hace sonar el móvil de quien no la ha aceptado (evita el spam); se ve en su bandeja de solicitudes.
+      const stillRequest = (nextRequest ?? c).requestStatus !== 'NONE';
+      if (!stillRequest) await this.notifications.pushMessage(otherId, userId, conversationId);
+      return { ...this.view(msg, userId), state: chatState(nextRequest ? { ...c, ...nextRequest } : c, userId) };
     } catch (e) {
       if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === 'P2002') {
         throw new BadRequestException('Ese audio ya se envió');
       }
       throw e;
     }
+  }
+
+  /** Acepta la solicitud de mensaje: desde ahora es una conversación normal. Solo quien la recibió. */
+  async accept(userId: string, conversationId: string) {
+    const c = await this.mine(userId, conversationId);
+    if (c.requestStatus === 'NONE') return { state: 'ACTIVE' as ChatState }; // idempotente
+    if (c.requesterId === userId) throw new ForbiddenException('No puedes aceptar tu propia solicitud');
+    await this.prisma.conversation.update({ where: { id: conversationId }, data: { requestStatus: 'NONE', requesterId: null } });
+    return { state: 'ACTIVE' as ChatState };
+  }
+
+  /** Rechaza la solicitud: quien escribió no podrá enviar más, sin que se le avise. */
+  async decline(userId: string, conversationId: string) {
+    const c = await this.mine(userId, conversationId);
+    if (c.requestStatus === 'NONE' || c.requesterId === userId) throw new ConflictException('No hay una solicitud que rechazar');
+    await this.prisma.conversation.update({ where: { id: conversationId }, data: { requestStatus: 'DECLINED' } });
+    return { state: 'REQUEST_DECLINED' as ChatState };
   }
 
   /** Marca la conversación como oída hasta ahora. Idempotente. */

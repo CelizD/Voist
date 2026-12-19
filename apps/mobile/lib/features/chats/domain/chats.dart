@@ -21,6 +21,7 @@ class ConversationSummary {
     required this.id,
     required this.partner,
     required this.unread,
+    this.state = 'ACTIVE',
     this.lastMine,
     this.lastDurationMs,
     this.lastAt,
@@ -32,6 +33,7 @@ class ConversationSummary {
       id: j['id'] as String,
       partner: ChatPartner.fromJson((j['with'] as Map).cast<String, dynamic>()),
       unread: (j['unread'] as num?)?.toInt() ?? 0,
+      state: j['state'] as String? ?? 'ACTIVE',
       lastMine: last?['mine'] as bool?,
       lastDurationMs: (last?['durationMs'] as num?)?.toInt(),
       lastAt: DateTime.tryParse(j['lastMessageAt'] as String? ?? ''),
@@ -41,6 +43,9 @@ class ConversationSummary {
   final String id;
   final ChatPartner partner;
   final int unread;
+
+  /// `ACTIVE`, `REQUEST_SENT`, `REQUEST_RECEIVED` o `REQUEST_DECLINED`.
+  final String state;
   final bool? lastMine;
   final int? lastDurationMs;
   final DateTime? lastAt;
@@ -98,7 +103,7 @@ class ChatMessage {
 
 /// Mensajes en orden cronológico (el servidor los entrega del más nuevo al más antiguo).
 class MessagePage {
-  const MessagePage(this.items, this.nextCursor);
+  const MessagePage(this.items, this.nextCursor, {this.state = 'ACTIVE'});
 
   factory MessagePage.fromJson(Map<String, dynamic> j) => MessagePage(
         [
@@ -106,7 +111,11 @@ class MessagePage {
             ChatMessage.fromJson((i as Map).cast<String, dynamic>())
         ],
         j['nextCursor'] as String?,
+        state: j['state'] as String? ?? 'ACTIVE',
       );
+
+  /// Estado de la conversación para quien la mira (ver [ConversationSummary.state]).
+  final String state;
 
   /// Más antiguos al principio.
   final List<ChatMessage> items;
@@ -117,6 +126,13 @@ class MessagePage {
 
 abstract class ChatsRepository {
   Future<ConversationPage> conversations({String? cursor});
+
+  /// Solicitudes de mensaje recibidas y aún sin responder.
+  Future<ConversationPage> requests({String? cursor});
+  Future<void> accept(String conversationId);
+  Future<void> decline(String conversationId);
+
+  /// Lo que pide atención en la pestaña: mensajes sin oír + solicitudes pendientes.
   Future<int> unreadCount();
 
   /// Abre (o recupera) la conversación con esta persona.

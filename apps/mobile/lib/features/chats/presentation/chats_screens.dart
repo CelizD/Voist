@@ -21,6 +21,8 @@ class ChatsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(conversationsProvider);
+    final pending =
+        ref.watch(chatRequestsProvider).valueOrNull?.items.length ?? 0;
     return Scaffold(
       appBar: AppBar(title: const Text('Chats')),
       body: s.when(
@@ -35,26 +37,50 @@ class ChatsScreen extends ConsumerWidget {
           ]),
         ),
         data: (page) {
+          final requestsTile = pending == 0
+              ? null
+              : ListTile(
+                  key: const Key('chat-requests'),
+                  leading: const CircleAvatar(child: Icon(Icons.mail_outline)),
+                  title: const Text('Solicitudes de mensaje'),
+                  subtitle:
+                      const Text('Personas que no sigues quieren escribirte'),
+                  trailing: Badge(label: Text('$pending')),
+                  onTap: () async {
+                    await context.push('/chats/requests');
+                    ref.invalidate(chatRequestsProvider);
+                    ref.invalidate(conversationsProvider);
+                    ref.invalidate(chatUnreadProvider);
+                  },
+                );
           if (page.items.isEmpty) {
-            return const Center(
-              child: Padding(
+            return ListView(children: [
+              if (requestsTile != null) requestsTile,
+              const Padding(
                 padding: EdgeInsets.all(24),
                 child: Text(
                     'Aún no tienes conversaciones. Entra al perfil de alguien y toca «Enviar mensaje de voz».',
                     key: Key('chats-empty'),
                     textAlign: TextAlign.center),
               ),
-            );
+            ]);
           }
           return RefreshIndicator(
             onRefresh: () async {
               ref.invalidate(conversationsProvider);
+              ref.invalidate(chatRequestsProvider);
               ref.invalidate(chatUnreadProvider);
               await ref.read(conversationsProvider.future);
             },
             child: ListView.builder(
-              itemCount: page.items.length + (page.nextCursor != null ? 1 : 0),
+              itemCount: (requestsTile == null ? 0 : 1) +
+                  page.items.length +
+                  (page.nextCursor != null ? 1 : 0),
               itemBuilder: (context, i) {
+                if (requestsTile != null) {
+                  if (i == 0) return requestsTile;
+                  i -= 1;
+                }
                 if (i == page.items.length) {
                   return TextButton(
                       key: const Key('chats-more'),
@@ -72,7 +98,9 @@ class ChatsScreen extends ConsumerWidget {
                       style: c.unread > 0
                           ? const TextStyle(fontWeight: FontWeight.w700)
                           : null),
-                  subtitle: Text(c.preview),
+                  subtitle: Text(c.state == 'REQUEST_SENT'
+                      ? '${c.preview} · pendiente de aceptar'
+                      : c.preview),
                   trailing: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     crossAxisAlignment: CrossAxisAlignment.end,
@@ -142,6 +170,73 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     }
   }
 
+  Future<void> _answer({required bool accept}) async {
+    final repo = ref.read(chatsRepositoryProvider);
+    try {
+      if (accept) {
+        await repo.accept(widget.conversationId);
+      } else {
+        await repo.decline(widget.conversationId);
+      }
+      ref.invalidate(chatUnreadProvider);
+      ref.invalidate(chatRequestsProvider);
+      ref.invalidate(conversationsProvider);
+      if (!mounted) return;
+      if (accept) {
+        ref.invalidate(messagesProvider(widget.conversationId));
+      } else {
+        Navigator.of(context).maybePop();
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(toApiException(e).message)));
+      }
+    }
+  }
+
+  /// Aviso de solicitud de mensaje (recibida: aceptar o rechazar; enviada: explica el límite).
+  Widget? _stateBanner(String state) {
+    switch (state) {
+      case 'REQUEST_RECEIVED':
+      case 'REQUEST_DECLINED':
+        return Card(
+          key: const Key('chat-request-banner'),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Text(
+                  'Esta persona no está entre tus seguidos. ¿Quieres hablar con ella? '
+                  'No sabrá si la rechazas.'),
+              const SizedBox(height: 8),
+              Row(children: [
+                FilledButton(
+                    key: const Key('chat-accept'),
+                    onPressed: () => _answer(accept: true),
+                    child: const Text('Aceptar')),
+                const SizedBox(width: 8),
+                if (state == 'REQUEST_RECEIVED')
+                  OutlinedButton(
+                      key: const Key('chat-decline'),
+                      onPressed: () => _answer(accept: false),
+                      child: const Text('Rechazar')),
+              ]),
+            ]),
+          ),
+        );
+      case 'REQUEST_SENT':
+        return const Padding(
+          padding: EdgeInsets.all(8),
+          child: Text(
+              'Solicitud enviada. Hasta que la acepte, puedes mandar 3 mensajes.',
+              key: Key('chat-request-sent')),
+        );
+      default:
+        return null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final id = widget.conversationId;
@@ -170,13 +265,20 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           ]),
         ),
         data: (page) {
+          final banner = _stateBanner(page.state);
           if (page.items.isEmpty) {
-            return const Center(
-                child: Text('Envía la primera voz', key: Key('chat-empty')));
+            return Column(children: [
+              if (banner != null) banner,
+              const Expanded(
+                  child: Center(
+                      child: Text('Envía la primera voz',
+                          key: Key('chat-empty')))),
+            ]);
           }
           return ListView(
             padding: const EdgeInsets.fromLTRB(8, 8, 8, 88),
             children: [
+              if (banner != null) banner,
               if (page.nextCursor != null)
                 TextButton(
                     key: const Key('chat-older'),
@@ -262,6 +364,52 @@ class _Bubble extends ConsumerWidget {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+/// Solicitudes de mensaje de personas que no sigues: se abren para oír y decidir.
+class ChatRequestsScreen extends ConsumerWidget {
+  const ChatRequestsScreen({super.key});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final s = ref.watch(chatRequestsProvider);
+    return Scaffold(
+      appBar: AppBar(title: const Text('Solicitudes de mensaje')),
+      body: s.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (e, _) => Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            Text(toApiException(e).message, key: const Key('requests-error')),
+            TextButton(
+                key: const Key('requests-retry'),
+                onPressed: () => ref.invalidate(chatRequestsProvider),
+                child: const Text('Reintentar')),
+          ]),
+        ),
+        data: (page) => page.items.isEmpty
+            ? const Center(
+                child: Text('No tienes solicitudes pendientes',
+                    key: Key('requests-empty')))
+            : ListView(children: [
+                for (final c in page.items)
+                  ListTile(
+                    key: Key('request-${c.id}'),
+                    leading: CircleAvatar(
+                        child: Text(
+                            c.partner.name.characters.first.toUpperCase())),
+                    title: Text(c.partner.name),
+                    subtitle: Text(c.preview),
+                    trailing:
+                        c.lastAt == null ? null : Text(timeAgo(c.lastAt!)),
+                    onTap: () async {
+                      await context.push('/chats/${c.id}', extra: c.partner);
+                      ref.invalidate(chatRequestsProvider);
+                    },
+                  ),
+              ]),
       ),
     );
   }

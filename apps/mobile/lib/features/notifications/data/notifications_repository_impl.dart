@@ -22,6 +22,32 @@ class NotificationsRepositoryImpl implements NotificationsRepository {
   }
 
   @override
+  Future<NotificationPrefs> preferences() => _wrap(() async {
+        final res =
+            await _dio.get<Map<String, dynamic>>('/notifications/preferences');
+        return NotificationPrefs.fromJson(res.data!);
+      });
+
+  @override
+  Future<NotificationPrefs> savePreferences(NotificationPrefs p,
+          {required int utcOffsetMin}) =>
+      _wrap(() async {
+        final res = await _dio
+            .put<Map<String, dynamic>>('/notifications/preferences', data: {
+          'follows': p.follows,
+          'likes': p.likes,
+          'replies': p.replies,
+          'mentions': p.mentions,
+          'messages': p.messages,
+          'push': p.push,
+          'quietStart': p.quietStart,
+          'quietEnd': p.quietEnd,
+          'utcOffsetMin': utcOffsetMin,
+        });
+        return NotificationPrefs.fromJson(res.data!);
+      });
+
+  @override
   Future<NotificationPage> page({String? cursor}) => _wrap(() async {
         final res = await _dio.get<Map<String, dynamic>>('/notifications',
             queryParameters: {

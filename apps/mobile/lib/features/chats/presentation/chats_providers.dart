@@ -21,6 +21,10 @@ final chatUnreadProvider = StreamProvider.autoDispose<int>((ref) async* {
   yield* Stream.periodic(const Duration(minutes: 1)).asyncMap((_) => fetch());
 });
 
+/// Solicitudes de mensaje pendientes de aceptar (primera página).
+final chatRequestsProvider = FutureProvider.autoDispose<ConversationPage>(
+    (ref) => ref.watch(chatsRepositoryProvider).requests());
+
 final conversationsProvider = AsyncNotifierProvider.autoDispose<
     ConversationsController, ConversationPage>(ConversationsController.new);
 

@@ -59,6 +59,23 @@ class FakeChats implements ChatsRepository {
         [for (final c in convs) ConversationSummary.fromJson(c)], null);
   }
 
+  List<Map<String, dynamic>> requestItems = [];
+  String state = 'ACTIVE';
+
+  @override
+  Future<ConversationPage> requests({String? cursor}) async => ConversationPage(
+      [for (final c in requestItems) ConversationSummary.fromJson(c)], null);
+
+  @override
+  Future<void> accept(String conversationId) async {
+    calls.add('accept:$conversationId');
+    state = 'ACTIVE';
+  }
+
+  @override
+  Future<void> decline(String conversationId) async =>
+      calls.add('decline:$conversationId');
+
   @override
   Future<int> unreadCount() async =>
       convs.fold<int>(0, (a, c) => a + (c['unread'] as int));
@@ -72,7 +89,8 @@ class FakeChats implements ChatsRepository {
 
   @override
   Future<MessagePage> messages(String conversationId, {String? cursor}) async =>
-      MessagePage.fromJson({'items': messagesNewestFirst, 'nextCursor': null});
+      MessagePage.fromJson(
+          {'items': messagesNewestFirst, 'nextCursor': null, 'state': state});
 
   @override
   Future<ChatMessage> send(String conversationId, String assetId) async {

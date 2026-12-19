@@ -31,6 +31,9 @@ export class ChatsController {
   @Get('conversations')
   list(@Req() req: Req_, @Query() q: PageDto) { return this.svc.list(req.user.sub, q.cursor, q.limit); }
 
+  @Get('conversations/requests')
+  requests(@Req() req: Req_, @Query() q: PageDto) { return this.svc.requests(req.user.sub, q.cursor, q.limit); }
+
   @Get('conversations/unread-count')
   unread(@Req() req: Req_) { return this.svc.unreadCount(req.user.sub); }
 
@@ -43,6 +46,12 @@ export class ChatsController {
   send(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SendDto) {
     return this.svc.send(req.user.sub, id, dto.assetId);
   }
+
+  @Post('conversations/:id/accept') @HttpCode(200)
+  accept(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.accept(req.user.sub, id); }
+
+  @Post('conversations/:id/decline') @HttpCode(200)
+  decline(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { return this.svc.decline(req.user.sub, id); }
 
   @Post('conversations/:id/read') @HttpCode(204)
   async read(@Req() req: Req_, @Param('id', ParseUUIDPipe) id: string) { await this.svc.markRead(req.user.sub, id); }

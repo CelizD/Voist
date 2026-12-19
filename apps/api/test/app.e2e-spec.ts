@@ -16,6 +16,8 @@ const { AppModule } = require('../src/app.module');
 const { OIDC_VERIFIERS, OidcVerifier } = require('../src/auth/oidc.verifier');
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { StorageService } = require('../src/audio/storage.service');
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const { NotificationsService } = require('../src/notifications/notifications.service');
 
 describe('Voist API (e2e, PostgreSQL real)', () => {
   let app: INestApplication;
@@ -1002,6 +1004,9 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
 
     beforeAll(async () => {
       for (const u of ['cora', 'dani', 'eli', 'fer']) await seedUser(u);
+      // Que se sigan entre sí: estos tests son del chat normal (las solicitudes tienen su propio bloque).
+      const us = ['cora', 'dani', 'eli', 'fer'];
+      for (const x of us) for (const y of us) if (x !== y) await db.follow.create({ data: { followerId: ids[x], followingId: ids[y], status: 'ACCEPTED' } });
     });
 
     it('requiere sesión', async () => {
@@ -1660,6 +1665,185 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       await api().post('/v1/posts').set(auth('kira')).send({ assetId: priv.id, audience: 'FOLLOWERS', description: 'para @mara' }).expect(201);
       // (la bandeja ya oculta lo que no se ve, así que se mira la tabla: no debe haberse creado ningún aviso nuevo)
       expect(await db.notification.count({ where: { userId: ids.mara, type: 'MENTION' } })).toBe(1);
+    });
+  });
+  describe('solicitudes de mensaje y preferencias de avisos (F09.02, F10.09)', () => {
+    let n = 0;
+    const open = async (as: string, to: string) => (await api().post('/v1/conversations').set(auth(as)).send({ username: to }).expect(200)).body;
+    // Cada petición desde una «IP» distinta para no gastar los límites por minuto.
+    let ip = 0;
+    const say = async (as: string, conv: string, status: number) => {
+      const a = await asset(ids[as], { purpose: 'MESSAGE', durationMs: 3000 });
+      return api().post(`/v1/conversations/${conv}/messages`).set(auth(as)).set('X-Forwarded-For', `10.9.0.${++ip}`).send({ assetId: a.id }).expect(status);
+    };
+    const get = async (as: string, path: string) => (await api().get(path).set(auth(as)).expect(200)).body;
+    const post = (as: string, path: string, body: unknown = {}) => api().post(path).set(auth(as)).send(body as object);
+
+    beforeAll(async () => {
+      for (const u of ['wanda', 'xavi', 'yago', 'zoe', 'ulises']) await seedUser(u);
+      app.getHttpAdapter().getInstance().set('trust proxy', true);
+    });
+
+    it('escribir a quien no te sigue crea una solicitud: no aparece en su lista ni suma a lo no oído, pero sí en su bandeja', async () => {
+      const c = await open('wanda', 'xavi');
+      const sent = (await say('wanda', c.id, 201)).body;
+      expect(sent.state).toBe('REQUEST_SENT');
+      // Quien escribió la ve en su lista, como pendiente.
+      const mine = await get('wanda', '/v1/conversations');
+      expect(mine.items.find((x: any) => x.id === c.id)).toMatchObject({ state: 'REQUEST_SENT' });
+      // Quien la recibe: no está en la lista principal ni suma a lo no oído; sí en solicitudes.
+      expect((await get('xavi', '/v1/conversations')).items.find((x: any) => x.id === c.id)).toBeUndefined();
+      expect(await get('xavi', '/v1/conversations/unread-count')).toEqual({ count: 0, requests: 1 });
+      const reqs = await get('xavi', '/v1/conversations/requests');
+      expect(reqs.items).toHaveLength(1);
+      expect(reqs.items[0]).toMatchObject({ id: c.id, state: 'REQUEST_RECEIVED', unread: 1, with: { username: 'wanda' } });
+      // Puede oír lo que le mandan para decidir.
+      const msgs = await get('xavi', `/v1/conversations/${c.id}/messages`);
+      expect(msgs.state).toBe('REQUEST_RECEIVED');
+      await post('xavi', `/v1/messages/${msgs.items[0].id}/play`).expect(200);
+      // Quien escribió no ve la bandeja de solicitudes de otros.
+      expect((await get('wanda', '/v1/conversations/requests')).items).toEqual([]);
+    });
+
+    it('mientras no acepten, solo caben 3 mensajes; aceptar la convierte en un chat normal', async () => {
+      const c = await open('wanda', 'yago');
+      await say('wanda', c.id, 201); await say('wanda', c.id, 201); await say('wanda', c.id, 201);
+      expect((await say('wanda', c.id, 403)).body.message).toMatch(/Espera a que acepte/);
+      expect(await db.message.count({ where: { conversationId: c.id } })).toBe(3);
+      // Solo quien la recibe puede aceptar.
+      await post('wanda', `/v1/conversations/${c.id}/accept`).expect(403);
+      await post('ulises', `/v1/conversations/${c.id}/accept`).expect(404); // ajeno a la conversación
+      expect((await post('yago', `/v1/conversations/${c.id}/accept`).expect(200)).body.state).toBe('ACTIVE');
+      await post('yago', `/v1/conversations/${c.id}/accept`).expect(200); // idempotente
+      expect((await get('yago', '/v1/conversations')).items.find((x: any) => x.id === c.id)).toMatchObject({ state: 'ACTIVE', unread: 3 });
+      expect(await get('yago', '/v1/conversations/unread-count')).toEqual({ count: 3, requests: 0 });
+      await say('wanda', c.id, 201); // ya sin tope
+      expect((await get('wanda', `/v1/conversations/${c.id}/messages`)).state).toBe('ACTIVE');
+    });
+
+    it('contestar equivale a aceptar', async () => {
+      const c = await open('wanda', 'zoe');
+      await say('wanda', c.id, 201);
+      const reply = (await say('zoe', c.id, 201)).body;
+      expect(reply.state).toBe('ACTIVE');
+      expect((await get('wanda', '/v1/conversations')).items.find((x: any) => x.id === c.id)).toMatchObject({ state: 'ACTIVE' });
+      expect((await get('zoe', '/v1/conversations/requests')).items).toEqual([]);
+    });
+
+    it('rechazar: quien escribió no puede seguir y no se entera; quien rechazó la deja de ver', async () => {
+      const c = await open('ulises', 'wanda');
+      await say('ulises', c.id, 201);
+      await post('ulises', `/v1/conversations/${c.id}/decline`).expect(409); // no es suya para rechazar
+      expect((await post('wanda', `/v1/conversations/${c.id}/decline`).expect(200)).body.state).toBe('REQUEST_DECLINED');
+      await post('wanda', `/v1/conversations/${c.id}/decline`).expect(200); // ya rechazada, sigue igual
+      expect((await get('wanda', '/v1/conversations/requests')).items).toEqual([]);
+      expect(await get('wanda', '/v1/conversations/unread-count')).toMatchObject({ requests: 0 });
+      expect((await get('wanda', '/v1/conversations')).items.find((x: any) => x.id === c.id)).toBeUndefined();
+      // Para quien escribió sigue pareciendo «enviada», pero ya no puede mandar más.
+      expect((await get('ulises', '/v1/conversations')).items.find((x: any) => x.id === c.id)).toMatchObject({ state: 'REQUEST_SENT' });
+      expect((await say('ulises', c.id, 403)).body.message).toMatch(/No puedes enviar/);
+      // Si luego ella le escribe, se reabre como chat normal.
+      await say('wanda', c.id, 201);
+      expect((await get('ulises', '/v1/conversations')).items.find((x: any) => x.id === c.id)).toMatchObject({ state: 'ACTIVE' });
+      await say('ulises', c.id, 201);
+    });
+
+    it('si quien recibe ya sigue a quien escribe, no hay solicitud', async () => {
+      await db.follow.create({ data: { followerId: ids.zoe, followingId: ids.yago, status: 'ACCEPTED' } });
+      await db.follow.create({ data: { followerId: ids.xavi, followingId: ids.ulises, status: 'PENDING' } }); // pendiente no vale
+      const c = await open('yago', 'zoe');
+      expect((await say('yago', c.id, 201)).body.state).toBe('ACTIVE');
+      expect((await get('zoe', '/v1/conversations')).items.find((x: any) => x.id === c.id)).toMatchObject({ state: 'ACTIVE' });
+      const d = await open('ulises', 'xavi');
+      expect((await say('ulises', d.id, 201)).body.state).toBe('REQUEST_SENT');
+    });
+
+    it('una solicitud no hace sonar el móvil; un chat normal sí', async () => {
+      const calls: string[] = [];
+      const spy = jest.spyOn(app.get(NotificationsService), 'pushMessage').mockImplementation((async (to: string) => { calls.push(to); }) as any);
+      try {
+        const c = await open('xavi', 'yago');
+        await say('xavi', c.id, 201); // yago no sigue a xavi → solicitud
+        expect(calls).toEqual([]);
+        await post('yago', `/v1/conversations/${c.id}/accept`).expect(200);
+        await say('xavi', c.id, 201);
+        expect(calls).toEqual([ids.yago]);
+      } finally { spy.mockRestore(); }
+    });
+
+    describe('preferencias de avisos', () => {
+      const inbox = async (as: string) => (await get(as, '/v1/notifications')).items;
+      const put = (as: string, body: unknown) => api().put('/v1/notifications/preferences').set(auth(as)).send(body as object);
+
+      it('por defecto todo activo; se guardan parcialmente y se validan', async () => {
+        await api().get('/v1/notifications/preferences').expect(401);
+        expect(await get('wanda', '/v1/notifications/preferences')).toEqual({
+          follows: true, likes: true, replies: true, mentions: true, messages: true, push: true, quietStart: null, quietEnd: null, utcOffsetMin: 0,
+        });
+        expect((await put('wanda', { likes: false, quietStart: 22 * 60, quietEnd: 7 * 60, utcOffsetMin: 60 }).expect(200)).body)
+          .toMatchObject({ likes: false, follows: true, quietStart: 1320, quietEnd: 420, utcOffsetMin: 60 });
+        expect(await get('wanda', '/v1/notifications/preferences')).toMatchObject({ likes: false, replies: true, quietStart: 1320 });
+        // Cambiar una cosa no toca las demás; null quita el horario.
+        expect((await put('wanda', { push: false }).expect(200)).body).toMatchObject({ push: false, likes: false, quietStart: 1320 });
+        expect((await put('wanda', { quietStart: null, quietEnd: null }).expect(200)).body).toMatchObject({ quietStart: null, quietEnd: null, push: false });
+        await put('wanda', { likes: 'no' }).expect(400);
+        await put('wanda', { quietStart: 1440, quietEnd: 0 }).expect(400);
+        await put('wanda', { utcOffsetMin: 9999 }).expect(400);
+        await put('wanda', { quietStart: 60 }).expect(400); // inicio sin fin
+        await put('wanda', { push: true, likes: true }).expect(200);
+      });
+
+      it('una familia apagada no crea el aviso; las demás siguen', async () => {
+        n++;
+        await put('yago', { likes: false }).expect(200);
+        const p = await db.post.create({ data: { authorId: ids.yago, title: `pref${n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED', audioKey: `audio/q/pref${n}.m4a`, durationMs: 5000, segmentsMs: [5000] } as any });
+        await api().post(`/v1/posts/${p.id}/like`).set(auth('xavi')).expect(200);
+        expect((await inbox('yago')).filter((x: any) => x.type === 'LIKE' && x.postId === p.id)).toHaveLength(0);
+        expect(await db.notification.count({ where: { userId: ids.yago, postId: p.id } })).toBe(0);
+        await api().post('/v1/users/xavi/follow').set(auth('yago')).expect(200);
+        expect((await inbox('xavi')).filter((x: any) => x.type === 'FOLLOW')).toHaveLength(1); // lo de xavi no se tocó
+        await put('yago', { likes: true }).expect(200);
+      });
+
+      it('push apagado o en horas de silencio: el aviso llega a la bandeja pero no suena', async () => {
+        const sent: string[] = [];
+        const svc = app.get(NotificationsService);
+        const spy = jest.spyOn(svc as any, 'sendPush').mockImplementation(async (x: any) => { sent.push(x.type); });
+        try {
+          const follow = async (from: string, to: string) => { await db.follow.deleteMany({ where: { followerId: ids[from], followingId: ids[to] } }); await svc.notify({ userId: ids[to], actorId: ids[from], type: 'FOLLOW' }); };
+          await db.notification.deleteMany({ where: { userId: ids.zoe } });
+          await follow('xavi', 'zoe');
+          expect(sent).toEqual(['FOLLOW']); // preferencias por defecto: suena
+          await put('zoe', { push: false }).expect(200);
+          await db.notification.deleteMany({ where: { userId: ids.zoe } });
+          await follow('xavi', 'zoe');
+          expect(sent).toEqual(['FOLLOW']); // no suena otra vez…
+          expect(await db.notification.count({ where: { userId: ids.zoe, type: 'FOLLOW' } })).toBe(1); // …pero está en la bandeja
+          // Horario de silencio que abarca todo el día salvo un minuto: ahora cae dentro seguro.
+          const nowMin = new Date().getUTCHours() * 60 + new Date().getUTCMinutes();
+          await put('zoe', { push: true, quietStart: nowMin, quietEnd: (nowMin + 2) % 1440, utcOffsetMin: 0 }).expect(200);
+          await db.notification.deleteMany({ where: { userId: ids.zoe } });
+          await follow('xavi', 'zoe');
+          expect(sent).toEqual(['FOLLOW']);
+          await put('zoe', { quietStart: null, quietEnd: null }).expect(200);
+        } finally { spy.mockRestore(); }
+      });
+
+      it('«mensajes» apagado calla el push de mensajes de voz', async () => {
+        await put('xavi', { messages: false }).expect(200);
+        const fcm = jest.fn();
+        const svc = app.get(NotificationsService) as any;
+        const realPush = svc.push;
+        svc.push = { enabled: true, send: fcm.mockResolvedValue('sent') };
+        try {
+          await db.pushDevice.create({ data: { userId: ids.xavi, token: 'tok-xavi-'.padEnd(30, 'x'), platform: 'ANDROID' } });
+          await svc.pushMessage(ids.xavi, ids.wanda, 'conv-x');
+          expect(fcm).not.toHaveBeenCalled();
+          await put('xavi', { messages: true }).expect(200);
+          await svc.pushMessage(ids.xavi, ids.wanda, 'conv-x');
+          expect(fcm).toHaveBeenCalledTimes(1);
+        } finally { svc.push = realPush; }
+      });
     });
   });
 });

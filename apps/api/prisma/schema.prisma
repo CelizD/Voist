@@ -70,6 +70,7 @@ model User {
   notifications      Notification[]      @relation("notifRecipient")
   notificationsMade  Notification[]      @relation("notifActor")
   pushDevices        PushDevice[]
+  notifPrefs         NotificationPreference?
   conversationsA     Conversation[]      @relation("convA")
   conversationsB     Conversation[]      @relation("convB")
   messagesSent       Message[]
@@ -359,6 +360,21 @@ model ReplyLike {
   @@index([replyId])
 }
 
+// Preferencias de avisos. Sin fila = todo activado. El silencio horario solo afecta al push (el aviso sigue en la bandeja).
+model NotificationPreference {
+  userId       String  @id
+  follows      Boolean @default(true)
+  likes        Boolean @default(true)
+  replies      Boolean @default(true)
+  mentions     Boolean @default(true)
+  messages     Boolean @default(true)
+  push         Boolean @default(true)
+  quietStart   Int?
+  quietEnd     Int?
+  utcOffsetMin Int     @default(0)
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
 enum NotificationType {
   FOLLOW
   FOLLOW_REQUEST
@@ -410,6 +426,9 @@ model PushDevice {
 // Chat de voz 1 a 1. El par se guarda ordenado (userAId < userBId) para que sea único.
 model Conversation {
   id            String    @id @default(uuid())
+  // Solicitud de mensaje: la primera vez que alguien escribe a quien no le sigue, queda PENDING hasta que lo acepte.
+  requestStatus RequestStatus @default(NONE)
+  requesterId   String?
   userAId       String
   userBId       String
   createdAt     DateTime  @default(now())
@@ -423,6 +442,12 @@ model Conversation {
   @@unique([userAId, userBId])
   @@index([userAId, lastMessageAt])
   @@index([userBId, lastMessageAt])
+}
+
+enum RequestStatus {
+  NONE // conversación normal
+  PENDING // quien recibe aún no la ha aceptado
+  DECLINED // la rechazó; quien escribió no puede seguir
 }
 
 model Message {

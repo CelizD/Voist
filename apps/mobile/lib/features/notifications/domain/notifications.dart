@@ -104,7 +104,73 @@ class NotificationPage {
   final String? nextCursor;
 }
 
+/// Preferencias de avisos. `quietStart/quietEnd`: minutos desde medianoche (hora local); ambos o ninguno.
+class NotificationPrefs {
+  const NotificationPrefs({
+    this.follows = true,
+    this.likes = true,
+    this.replies = true,
+    this.mentions = true,
+    this.messages = true,
+    this.push = true,
+    this.quietStart,
+    this.quietEnd,
+  });
+
+  factory NotificationPrefs.fromJson(Map<String, dynamic> j) =>
+      NotificationPrefs(
+        follows: j['follows'] as bool? ?? true,
+        likes: j['likes'] as bool? ?? true,
+        replies: j['replies'] as bool? ?? true,
+        mentions: j['mentions'] as bool? ?? true,
+        messages: j['messages'] as bool? ?? true,
+        push: j['push'] as bool? ?? true,
+        quietStart: (j['quietStart'] as num?)?.toInt(),
+        quietEnd: (j['quietEnd'] as num?)?.toInt(),
+      );
+
+  final bool follows, likes, replies, mentions, messages, push;
+  final int? quietStart;
+  final int? quietEnd;
+
+  bool get hasQuietHours => quietStart != null && quietEnd != null;
+
+  NotificationPrefs copyWith({
+    bool? follows,
+    bool? likes,
+    bool? replies,
+    bool? mentions,
+    bool? messages,
+    bool? push,
+    int? quietStart,
+    int? quietEnd,
+    bool clearQuiet = false,
+  }) =>
+      NotificationPrefs(
+        follows: follows ?? this.follows,
+        likes: likes ?? this.likes,
+        replies: replies ?? this.replies,
+        mentions: mentions ?? this.mentions,
+        messages: messages ?? this.messages,
+        push: push ?? this.push,
+        quietStart: clearQuiet ? null : (quietStart ?? this.quietStart),
+        quietEnd: clearQuiet ? null : (quietEnd ?? this.quietEnd),
+      );
+}
+
+String formatMinutes(int m) =>
+    '${(m ~/ 60).toString().padLeft(2, '0')}:${(m % 60).toString().padLeft(2, '0')}';
+
 abstract class NotificationsRepository {
+  Future<NotificationPrefs> preferences();
+
+  /// Guarda solo lo que se pasa. `quiet*` null con [clearQuiet] quita el horario de silencio.
+  /// [utcOffsetMin] es la diferencia de la hora local con UTC (el servidor la usa para el silencio).
+  Future<NotificationPrefs> savePreferences(
+    NotificationPrefs prefs, {
+    required int utcOffsetMin,
+  });
+
   Future<NotificationPage> page({String? cursor});
   Future<int> unreadCount();
 
