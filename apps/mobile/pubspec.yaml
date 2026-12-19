@@ -4,8 +4,9 @@ publish_to: none
 version: 0.1.0+1
 
 environment:
-  # sentry 10 exige Dart 3.12+ y el lockfile 3.13+/Flutter 3.47+: se declara aquí para que un SDK viejo falle con un mensaje claro.
-  sdk: ">=3.13.0 <4.0.0"
+  # sdk se queda en 3.4 a propósito: subirlo cambia el estilo de `dart format` en todo el código.
+  # El mínimo real (sentry 10 → Dart 3.12+, lockfile → 3.13+) se exige con la versión de Flutter.
+  sdk: ">=3.4.0 <4.0.0"
   flutter: ">=3.47.0"
 
 dependencies:
