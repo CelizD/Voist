@@ -462,6 +462,9 @@ void main() {
     testWidgets(
         'el hilo se pagina: «Ver más respuestas» pide la siguiente página',
         (t) async {
+      t.view.physicalSize = const Size(800, 1400);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
       await pumpReplies(t, post(),
           items: [reply('r1', 'u9', 'cami', replies: 3)]);
       repo.threadPage = 2;

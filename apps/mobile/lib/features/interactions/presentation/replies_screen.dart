@@ -17,6 +17,8 @@ import '../../posts/domain/post.dart';
 import '../../recorder/data/recorder_service.dart';
 import '../data/interactions_repository_impl.dart';
 import '../domain/interactions.dart';
+import '../../reports/domain/reports.dart';
+import '../../reports/presentation/report_sheet.dart';
 
 /// Máximo de una respuesta de voz (el servidor lo vuelve a validar).
 const maxReply = Duration(seconds: 120);
@@ -451,6 +453,13 @@ class _ReplyTileState extends ConsumerState<ReplyTile> {
               Expanded(
                   child: Text('${r.authorName} · @${r.authorUsername}',
                       style: theme.textTheme.labelLarge)),
+              if (ref.watch(authControllerProvider).valueOrNull?.id
+                  case final me? when me != r.authorId)
+                ReportButton(
+                    key: Key('reply-report-${r.id}'),
+                    type: ReportTarget.reply,
+                    targetId: r.id,
+                    size: 20),
               if (widget.canDelete)
                 IconButton(
                   key: Key('reply-delete-${r.id}'),

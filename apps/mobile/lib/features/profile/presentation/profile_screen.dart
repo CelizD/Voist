@@ -14,6 +14,8 @@ import '../domain/profile.dart';
 import 'profile_avatar.dart';
 import 'profile_providers.dart';
 import 'voice_bio_player.dart';
+import '../../reports/domain/reports.dart';
+import '../../reports/presentation/report_sheet.dart';
 
 /// Perfil propio (pestaña) o ajeno (`/u/:username`).
 class ProfileScreen extends ConsumerWidget {
@@ -34,6 +36,14 @@ class ProfileScreen extends ConsumerWidget {
       appBar: AppBar(
         title: Text('@$name'),
         actions: [
+          if (username != null && profile.valueOrNull != null)
+            IconButton(
+              key: const Key('report-user'),
+              tooltip: 'Denunciar a esta persona',
+              onPressed: () => showReportSheet(
+                  context, ReportTarget.user, profile.valueOrNull!.id),
+              icon: const Icon(Icons.flag_outlined),
+            ),
           if (username == null)
             IconButton(
               key: const Key('logout'),

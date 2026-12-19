@@ -5,6 +5,9 @@ import '../../../shared/waveform_view.dart';
 import '../../posts/domain/post.dart';
 import 'play_queue.dart';
 import 'player_controller.dart';
+import '../../reports/domain/reports.dart';
+import '../../reports/presentation/report_sheet.dart';
+import '../../auth/presentation/auth_controller.dart';
 
 /// Reproductor compacto de una publicación: botón, onda con progreso, tiempo y velocidad.
 class PostPlayer extends ConsumerWidget {
@@ -97,6 +100,13 @@ class PostPlayer extends ConsumerWidget {
                 icon: const Icon(Icons.skip_next),
                 onPressed: () => ctrl.onNavigate?.call(1),
               ),
+            if (ref.watch(authControllerProvider).valueOrNull?.username
+                case final me? when me != post.authorUsername)
+              ReportButton(
+                  key: const Key('post-report'),
+                  type: ReportTarget.post,
+                  targetId: post.id,
+                  size: 20),
             if (!post.oneListen) ...[
               IconButton(
                 key: const Key('player-back'),

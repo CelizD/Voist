@@ -172,5 +172,15 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Pruebas: 9 e2e nuevas en PostgreSQL real (mutación comprobada en el bloqueo al enviar), 2 unitarias del push y 14 de Flutter
 - [ ] Pendiente: tiempo real (hoy se consulta cada 15 s/1 min; WebSocket/SSE), chats de grupo, confirmaciones de entrega, solicitudes de mensaje de desconocidos (hoy cualquiera puede escribir salvo bloqueos y los límites diarios), reportar/moderar, abrir el chat desde el push (el token real depende de Firebase). Diseñado sin poder releer el PDF: conviene revisarlo contra él.
 
+## Moderación y reportes
+- [x] `POST /v1/reports` (publicación, respuesta, mensaje de voz o persona; motivos SPAM/HARASSMENT/HATE/SEXUAL/VIOLENCE/SELF_HARM/ILLEGAL/OTHER y detalles ≤ 500). Solo se puede denunciar lo que se ve (un mensaje, solo en una conversación propia aunque haya bloqueo), no a uno mismo; repetir la misma denuncia devuelve la primera; máx. 20 al día (429). Migración 0013 (`Report`, `ModerationAction`, `User.suspendedAt/suspensionReason`)
+- [x] Cola para el equipo (`/v1/admin/reports`, rol MODERATOR o más): abiertas primero por antigüedad, con cuántas más hay sobre lo mismo; detalle con URL firmada de 5 min para oír el audio. Acciones: DESCARTAR (cierra todas las abiertas sobre ese objetivo), RETIRAR CONTENIDO (borrado lógico; en respuestas se lleva el hilo y ajusta contadores) y SUSPENDER CUENTA (solo ADMIN; no a otro del equipo). Todo queda en `ModerationAction`. Reabrir una ya resuelta → 409
+- [x] Suspensión: marca `suspendedAt` y `deletedAt` (desaparecen perfil y publicaciones), revoca los refresh tokens y cierra sus denuncias abiertas; el inicio de sesión responde 403 `ACCOUNT_SUSPENDED` (solo si la contraseña es correcta) y el registro con ese correo 409. `POST /v1/admin/users/:id/restore` (ADMIN) la levanta
+- [x] Panel web mínimo en `/admin` (lo sirve la API; sesión solo en memoria, CSP estricta): cola, detalle con reproductor, acciones y restaurar. Comprobado con un navegador real (lista, detalle con audio, descartar y rechazo de cuentas sin rol)
+- [x] `npm run user:role -- <correo|usuario> <USER|MODERATOR|ADMIN|SUPERADMIN>` para dar roles (hace falta `DATABASE_URL`)
+- [x] Corregido de paso: `RolesGuard` ignoraba `@Roles` puesto en la clase (solo leía el del método); ahora lee ambos
+- [x] Cliente: bandera para denunciar en publicaciones ajenas, respuestas ajenas, mensajes recibidos y perfiles ajenos (en la barra), con hoja de motivo + detalles y confirmación
+- [ ] Pendiente, y conviene decidirlo: no hay ocultado automático por número de denuncias, ni aviso a quien denuncia ni a quien es denunciado, ni apelaciones; el equipo puede oír mensajes privados denunciados; el token de acceso de una cuenta suspendida (o de un moderador al que se le quita el rol) sigue valiendo hasta que caduca; el panel de `apps/admin` sigue sin existir (solo esta página mínima); el cliente no muestra un mensaje propio para `ACCOUNT_SUSPENDED` más allá del texto del servidor. Diseñado sin poder releer el PDF.
+
 ## Siguiente
 Revisión de F07/F08/F09 contra el plan (hace falta volver a adjuntar el PDF) y los pendientes de arriba.

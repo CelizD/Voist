@@ -1,3 +1,4 @@
+import { ModerationModule } from './moderation/moderation.module';
 import { ChatsModule } from './chats/chats.module';
 import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
@@ -33,6 +34,7 @@ import { RequestIdMiddleware } from './observability/request-id.middleware';
     InteractionsModule,
     NotificationsModule,
     ChatsModule,
+    ModerationModule,
     HealthModule,
   ],
   providers: [

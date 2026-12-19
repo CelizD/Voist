@@ -7,6 +7,7 @@
     "start:dev": "nest start --watch",
     "start": "node dist/main",
     "test": "jest",
+    "user:role": "node scripts/set-role.js",
     "prisma:generate": "prisma generate",
     "test:e2e": "jest --config test/jest-e2e.json --runInBand",
     "test:pipeline": "jest --config test/jest-pipeline.json --runInBand"

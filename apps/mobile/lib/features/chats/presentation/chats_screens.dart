@@ -9,6 +9,8 @@ import '../../playback/data/history_repository.dart' show timeAgo;
 import '../data/chats_repository_impl.dart';
 import '../domain/chats.dart';
 import 'chats_providers.dart';
+import '../../reports/domain/reports.dart';
+import '../../reports/presentation/report_sheet.dart';
 
 const maxMessage = Duration(seconds: 300);
 
@@ -240,6 +242,12 @@ class _Bubble extends ConsumerWidget {
                   children: [
                     Text(timeAgo(m.createdAt),
                         style: Theme.of(context).textTheme.bodySmall),
+                    if (!m.mine)
+                      ReportButton(
+                          key: Key('msg-report-${m.id}'),
+                          type: ReportTarget.message,
+                          targetId: m.id,
+                          size: 18),
                     if (m.mine)
                       IconButton(
                         key: Key('msg-delete-${m.id}'),

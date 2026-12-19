@@ -1,5 +1,5 @@
 import {
-  ConflictException, Injectable, UnauthorizedException, BadRequestException,
+  ConflictException, ForbiddenException, Injectable, UnauthorizedException, BadRequestException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthProvider, Role, TokenType, User } from '@prisma/client';
@@ -48,12 +48,13 @@ export class AuthService {
 
   async login(dto: LoginDto) {
     const id = dto.identifier.toLowerCase();
-    const user = await this.prisma.user.findFirst({
-      where: { OR: [{ email: id }, { username: id }], deletedAt: null },
-    });
-    // Misma respuesta para usuario inexistente y contraseña errónea.
+    const found = await this.prisma.user.findFirst({ where: { OR: [{ email: id }, { username: id }] } });
+    // Misma respuesta para usuario inexistente, borrado y contraseña errónea.
+    const user = found && (!found.deletedAt || found.suspendedAt) ? found : null;
     const ok = user?.passwordHash ? await bcrypt.compare(dto.password, user.passwordHash) : false;
     if (!user || !ok) throw new UnauthorizedException('Credenciales inválidas');
+    // Solo quien acierta la contraseña sabe que está suspendida.
+    if (user.suspendedAt) throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por incumplir las normas de la comunidad' });
     return this.issueTokens(user, dto.deviceId);
   }
 
@@ -114,11 +115,15 @@ export class AuthService {
       include: { user: true },
     });
     if (known) {
+      if (known.user.suspendedAt) throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por incumplir las normas de la comunidad' });
       if (known.user.deletedAt) throw new UnauthorizedException('Cuenta eliminada');
       return this.issueTokens(known.user, opts.deviceId);
     }
     if (!claims.email) throw new BadRequestException('El proveedor no entregó un correo');
 
+    // Una cuenta suspendida no se puede saltar entrando con otra identidad del mismo correo.
+    const banned = await this.prisma.user.findFirst({ where: { email: claims.email, suspendedAt: { not: null } }, select: { id: true } });
+    if (banned) throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por incumplir las normas de la comunidad' });
     const existing = await this.prisma.user.findFirst({ where: { email: claims.email, deletedAt: null } });
     if (existing) {
       if (!claims.emailVerified) throw new ConflictException('El correo del proveedor no está verificado');

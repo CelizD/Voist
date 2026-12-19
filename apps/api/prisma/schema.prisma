@@ -41,20 +41,23 @@ enum ListenSessionStatus {
 }
 
 model User {
-  id              String    @id @default(uuid())
-  email           String    @unique
-  username        String    @unique
-  passwordHash    String?
-  displayName     String?
-  bio             String?
-  avatarKey       String?
-  voiceBioKey     String?
-  isPrivate       Boolean   @default(false)
-  role            Role      @default(USER)
-  emailVerified   Boolean   @default(false)
-  termsAcceptedAt DateTime?
-  createdAt       DateTime  @default(now())
-  deletedAt       DateTime?
+  id               String    @id @default(uuid())
+  email            String    @unique
+  username         String    @unique
+  passwordHash     String?
+  displayName      String?
+  bio              String?
+  avatarKey        String?
+  voiceBioKey      String?
+  isPrivate        Boolean   @default(false)
+  role             Role      @default(USER)
+  emailVerified    Boolean   @default(false)
+  termsAcceptedAt  DateTime?
+  createdAt        DateTime  @default(now())
+  deletedAt        DateTime?
+  // Suspensión por moderación: además de este registro se pone `deletedAt` para que todo lo oculte.
+  suspendedAt      DateTime?
+  suspensionReason String?
 
   posts              Post[]
   following          Follow[]            @relation("follower")
@@ -70,6 +73,7 @@ model User {
   conversationsB     Conversation[]      @relation("convB")
   messagesSent       Message[]
   replyLikes         ReplyLike[]
+  reportsMade        Report[]            @relation("reporter")
   audioAssets        AudioAsset[]
   identities         AuthIdentity[]
   closeCircle        CloseFriend[]       @relation("circleOwner")
@@ -413,4 +417,72 @@ model Message {
 
   @@index([conversationId, createdAt])
   @@index([senderId, createdAt])
+}
+
+enum ReportTarget {
+  POST
+  REPLY
+  MESSAGE
+  USER
+}
+
+enum ReportReason {
+  SPAM
+  HARASSMENT
+  HATE
+  SEXUAL
+  VIOLENCE
+  SELF_HARM
+  ILLEGAL
+  OTHER
+}
+
+enum ReportStatus {
+  OPEN
+  ACTIONED
+  DISMISSED
+}
+
+// Denuncia de contenido o de una persona. Una persona denuncia cada cosa una sola vez.
+model Report {
+  id            String       @id @default(uuid())
+  reporterId    String
+  targetType    ReportTarget
+  targetId      String
+  targetOwnerId String // autor del contenido (o la persona denunciada); sin FK para conservar el registro
+  reason        ReportReason
+  details       String?
+  status        ReportStatus @default(OPEN)
+  createdAt     DateTime     @default(now())
+  resolvedAt    DateTime?
+  resolvedById  String?
+  resolution    String? // acción tomada y nota
+  reporter      User         @relation("reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+
+  @@unique([reporterId, targetType, targetId])
+  @@index([status, createdAt])
+  @@index([targetType, targetId])
+  @@index([targetOwnerId])
+}
+
+enum ModerationActionType {
+  DISMISS
+  REMOVE_CONTENT
+  SUSPEND_USER
+  RESTORE_USER
+}
+
+// Registro de auditoría de lo que hace el equipo de moderación.
+model ModerationAction {
+  id          String               @id @default(uuid())
+  moderatorId String
+  reportId    String?
+  targetType  ReportTarget
+  targetId    String
+  action      ModerationActionType
+  note        String?
+  createdAt   DateTime             @default(now())
+
+  @@index([targetType, targetId])
+  @@index([createdAt])
 }

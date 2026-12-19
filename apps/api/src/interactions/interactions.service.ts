@@ -236,6 +236,12 @@ export class InteractionsService {
     const reply = await this.prisma.reply.findFirst({ where: { id: replyId, deletedAt: null }, include: { post: true } });
     if (!reply) throw new NotFoundException('Respuesta no encontrada');
     if (reply.authorId !== userId && reply.post.authorId !== userId) throw new ForbiddenException('No puedes borrar esta respuesta');
+    await this.removeReply(reply);
+  }
+
+  /** Borrado lógico de una respuesta y su subárbol con los contadores al día (también lo usa moderación). */
+  async removeReply(reply: { id: string; postId: string; parentId: string | null }) {
+    const replyId = reply.id;
     await this.prisma.$transaction(async (tx) => {
       const now = new Date();
       const res = await tx.reply.updateMany({ where: { id: replyId, deletedAt: null }, data: { deletedAt: now } });

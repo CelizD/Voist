@@ -15,6 +15,7 @@ class FakeAdapter implements HttpClientAdapter {
 
   final FakeHandler handler;
   final List<RequestOptions> log = [];
+  final List<List<int>> bodies = [];
 
   @override
   Future<ResponseBody> fetch(
@@ -29,6 +30,7 @@ class FakeAdapter implements HttpClientAdapter {
         body.addAll(chunk);
       }
     }
+    bodies.add(body);
     return handler(options, body);
   }
 

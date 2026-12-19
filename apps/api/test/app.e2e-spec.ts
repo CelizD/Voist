@@ -1333,4 +1333,199 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       expect(r.body.url).toContain('sig=');
     });
   });
+  describe('denuncias y moderación', () => {
+    let n = 0;
+    const staff = async (name: string, role: 'MODERATOR' | 'ADMIN') => {
+      await seedUser(name);
+      await db.user.update({ where: { id: ids[name] }, data: { role } });
+      tokens[name] = app.get(JwtService).sign({ sub: ids[name], role });
+    };
+    const mkPost = (authorKey: string, over: Record<string, unknown> = {}) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `m${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/m${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000], ...over,
+        } as any,
+      });
+    const report = (as: string, targetType: string, targetId: string, reason = 'SPAM', extra: Record<string, unknown> = {}) =>
+      api().post('/v1/reports').set(auth(as)).send({ targetType, targetId, reason, ...extra });
+    /** Toda la cola (sigue los cursores): es la más antigua primero y hay denuncias de otras pruebas. */
+    const queue = async (as: string, q = 'status=OPEN') => {
+      const all: any[] = [];
+      let cursor: string | null = null;
+      do {
+        const page: any = (await api().get(`/v1/admin/reports?${q}&limit=50${cursor ? `&cursor=${cursor}` : ''}`).set(auth(as)).expect(200)).body;
+        all.push(...page.items);
+        cursor = page.nextCursor;
+      } while (cursor);
+      return all;
+    };
+    const resolve = (as: string, id: string, action: string, note?: string) =>
+      api().post(`/v1/admin/reports/${id}/resolve`).set(auth(as)).send({ action, note });
+
+    beforeAll(async () => {
+      for (const u of ['abel', 'berta', 'carlos', 'diana']) await seedUser(u);
+      await staff('mod', 'MODERATOR');
+      await staff('boss', 'ADMIN');
+    });
+
+    it('requiere sesión y valida el cuerpo', async () => {
+      await api().post('/v1/reports').send({}).expect(401);
+      const p = await mkPost('abel');
+      await report('berta', 'POST', p.id, 'NOPE').expect(400);
+      await report('berta', 'COSA', p.id).expect(400);
+      await report('berta', 'POST', 'no-es-uuid').expect(400);
+      await report('berta', 'POST', p.id, 'OTHER', { details: 'x'.repeat(501) }).expect(400);
+    });
+
+    it('denunciar una publicación: idempotente, no la propia, no la que no se ve', async () => {
+      const p = await mkPost('abel');
+      const a = (await report('berta', 'POST', p.id, 'SPAM', { details: 'publicidad' }).expect(200)).body;
+      expect(a.status).toBe('OPEN');
+      const b = (await report('berta', 'POST', p.id, 'HATE').expect(200)).body;
+      expect(b.id).toBe(a.id); // la misma denuncia, no una nueva
+      expect(await db.report.count({ where: { reporterId: ids.berta, targetId: p.id } })).toBe(1);
+      await report('abel', 'POST', p.id).expect(400); // la propia
+      const hidden = await mkPost('abel', { audience: 'FOLLOWERS' });
+      await report('berta', 'POST', hidden.id).expect(404); // no la puede ver
+      await report('berta', 'POST', '00000000-0000-4000-8000-000000000000').expect(404);
+    });
+
+    it('denunciar respuestas, mensajes y personas', async () => {
+      const p = await mkPost('abel');
+      const ra = await asset(ids.carlos, { purpose: 'REPLY', durationMs: 3000 });
+      const reply = (await api().post(`/v1/posts/${p.id}/replies`).set(auth('carlos')).send({ assetId: ra.id }).expect(201)).body;
+      await report('berta', 'REPLY', reply.id, 'HARASSMENT').expect(200);
+      await report('carlos', 'REPLY', reply.id).expect(400);
+      // Mensaje: solo quien está en la conversación.
+      const conv = (await api().post('/v1/conversations').set(auth('carlos')).send({ username: 'diana' }).expect(200)).body;
+      const ma = await asset(ids.carlos, { purpose: 'MESSAGE', durationMs: 2000 });
+      const msg = (await api().post(`/v1/conversations/${conv.id}/messages`).set(auth('carlos')).send({ assetId: ma.id }).expect(201)).body;
+      await report('diana', 'MESSAGE', msg.id, 'HARASSMENT').expect(200);
+      await report('berta', 'MESSAGE', msg.id).expect(404); // ajeno a su chat
+      await report('carlos', 'MESSAGE', msg.id).expect(400);
+      // Aunque la víctima bloquee después, sigue pudiendo denunciar.
+      await api().post('/v1/users/carlos/block').set(auth('diana')).expect(204);
+      await report('diana', 'USER', ids.carlos, 'HARASSMENT').expect(200);
+      await api().delete('/v1/users/carlos/block').set(auth('diana')).expect(204);
+      await report('diana', 'USER', ids.diana).expect(400);
+    });
+
+    it('límite diario de denuncias', async () => {
+      await seedUser('spammer');
+      await db.report.createMany({
+        data: Array.from({ length: 20 }, (_, i) => ({ reporterId: ids.spammer, targetType: 'USER' as const, targetId: `00000000-0000-4000-8000-0000000000${String(i).padStart(2, '0')}`, targetOwnerId: ids.abel, reason: 'SPAM' as const })),
+      });
+      const p = await mkPost('abel');
+      await report('spammer', 'POST', p.id).expect(429);
+    });
+
+    it('el panel y la API de moderación son solo del equipo', async () => {
+      await api().get('/v1/admin/reports').expect(401);
+      await api().get('/v1/admin/reports').set(auth('berta')).expect(403);
+      await api().get('/v1/admin/reports/00000000-0000-4000-8000-000000000000').set(auth('berta')).expect(403);
+      await api().post('/v1/admin/reports/00000000-0000-4000-8000-000000000000/resolve').set(auth('berta')).send({ action: 'DISMISS' }).expect(403);
+      const page = await api().get('/admin').expect(200); // la página en sí es pública; los datos no
+      expect(page.headers['content-type']).toMatch(/text\/html/);
+      expect(page.headers['content-security-policy']).toContain("default-src 'none'");
+    });
+
+    it('la cola lista, el detalle trae el audio y descartar cierra todas las de lo mismo', async () => {
+      const p = await mkPost('diana');
+      const r1 = (await report('abel', 'POST', p.id, 'SPAM').expect(200)).body;
+      await report('berta', 'POST', p.id, 'HATE').expect(200);
+      const open = (await queue('mod')).filter((x: any) => x.targetId === p.id);
+      expect(open).toHaveLength(2);
+      expect(open[0]).toMatchObject({ targetType: 'POST', openReportsOnTarget: 2, owner: { username: 'diana' } });
+      const d = (await api().get(`/v1/admin/reports/${r1.id}`).set(auth('mod')).expect(200)).body;
+      expect(d.target).toMatchObject({ type: 'POST', title: p.title, exists: true });
+      expect(d.previewUrl).toContain('sig=');
+      expect(d.others).toHaveLength(1);
+      expect((await resolve('mod', r1.id, 'DISMISS', 'no incumple').expect(200)).body.status).toBe('DISMISSED');
+      expect((await queue('mod')).filter((x: any) => x.targetId === p.id)).toHaveLength(0);
+      expect((await queue('mod', 'status=DISMISSED')).filter((x: any) => x.targetId === p.id)).toHaveLength(2);
+      await resolve('mod', r1.id, 'DISMISS').expect(409); // ya resuelta
+      expect(await db.moderationAction.count({ where: { reportId: r1.id, action: 'DISMISS' } })).toBe(1);
+      await api().get('/v1/admin/reports?status=ZZZ').set(auth('mod')).expect(400);
+    });
+
+    it('retirar contenido: la publicación deja de verse; la respuesta ajusta contadores', async () => {
+      const p = await mkPost('abel');
+      const r = (await report('berta', 'POST', p.id, 'SEXUAL').expect(200)).body;
+      await api().get(`/v1/posts/${p.id}`).set(auth('carlos')).expect(200);
+      expect((await resolve('mod', r.id, 'REMOVE_CONTENT').expect(200)).body.status).toBe('ACTIONED');
+      await api().get(`/v1/posts/${p.id}`).set(auth('carlos')).expect(404);
+
+      const p2 = await mkPost('abel');
+      // Alta directa (los límites por minuto de la API ya se agotan en esta tanda de pruebas).
+      const mkReply = async (authorKey: string, parentId?: string) => {
+        const a = await asset(ids[authorKey], { purpose: 'REPLY', durationMs: 3000 });
+        const r = await db.reply.create({ data: { postId: p2.id, authorId: ids[authorKey], assetId: a.id, audioKey: a.key!, durationMs: 3000, parentId: parentId ?? null, depth: parentId ? 1 : 0 } });
+        await db.post.update({ where: { id: p2.id }, data: { replyCount: { increment: 1 } } });
+        if (parentId) await db.reply.update({ where: { id: parentId }, data: { childCount: { increment: 1 } } });
+        return r;
+      };
+      const reply = await mkReply('carlos');
+      await mkReply('diana', reply.id);
+      expect((await db.post.findUniqueOrThrow({ where: { id: p2.id } })).replyCount).toBe(2);
+      const rr = (await report('berta', 'REPLY', reply.id, 'HATE').expect(200)).body;
+      await resolve('mod', rr.id, 'REMOVE_CONTENT').expect(200);
+      expect((await db.post.findUniqueOrThrow({ where: { id: p2.id } })).replyCount).toBe(0); // la respuesta y su hilo
+      expect((await api().get(`/v1/posts/${p2.id}/replies`).set(auth('abel')).expect(200)).body.items).toEqual([]);
+
+      // Mensaje retirado: el otro lado deja de verlo.
+      const conv = (await api().post('/v1/conversations').set(auth('berta')).send({ username: 'abel' }).expect(200)).body;
+      const ma = await asset(ids.berta, { purpose: 'MESSAGE', durationMs: 2000 });
+      const msg = (await api().post(`/v1/conversations/${conv.id}/messages`).set(auth('berta')).send({ assetId: ma.id }).expect(201)).body;
+      const mr = (await report('abel', 'MESSAGE', msg.id, 'HARASSMENT').expect(200)).body;
+      await resolve('mod', mr.id, 'REMOVE_CONTENT').expect(200);
+      expect((await api().get(`/v1/conversations/${conv.id}/messages`).set(auth('abel')).expect(200)).body.items).toEqual([]);
+    });
+
+    it('retirar contenido no vale para personas', async () => {
+      const r = (await report('berta', 'USER', ids.abel, 'OTHER').expect(200)).body;
+      await resolve('mod', r.id, 'REMOVE_CONTENT').expect(400);
+      await resolve('mod', r.id, 'PIRATEAR').expect(400);
+    });
+
+    it('suspender: solo administradores; cierra sesiones, oculta todo y el login lo explica; restaurar lo devuelve', async () => {
+      const bcrypt = require('bcryptjs');
+      const u = await db.user.create({ data: { email: 'troll@test.com', username: 'troll', passwordHash: await bcrypt.hash('secreto123', 4), termsAcceptedAt: new Date() } });
+      ids.troll = u.id;
+      tokens.troll = app.get(JwtService).sign({ sub: u.id, role: 'USER' });
+      const p = await mkPost('troll');
+      const login = await api().post('/v1/auth/login').send({ identifier: 'troll', password: 'secreto123' }).expect(200);
+      const r = (await report('berta', 'POST', p.id, 'HARASSMENT').expect(200)).body;
+      await report('carlos', 'USER', u.id, 'HARASSMENT').expect(200); // otra denuncia contra la misma cuenta
+      await resolve('mod', r.id, 'SUSPEND_USER').expect(403); // un moderador no suspende
+      expect((await resolve('boss', r.id, 'SUSPEND_USER', 'acoso reiterado').expect(200)).body.status).toBe('ACTIONED');
+
+      const row = await db.user.findUniqueOrThrow({ where: { id: u.id } });
+      expect(row.suspendedAt).not.toBeNull();
+      expect(row.suspensionReason).toBe('acoso reiterado');
+      await api().get(`/v1/posts/${p.id}`).set(auth('carlos')).expect(404);
+      await api().get('/v1/users/troll').set(auth('carlos')).expect(404);
+      await api().post('/v1/auth/refresh').send({ refreshToken: login.body.refreshToken }).expect(401);
+      // Quien acierta la contraseña sabe por qué; quien no, recibe lo de siempre.
+      const blocked = await api().post('/v1/auth/login').send({ identifier: 'troll', password: 'secreto123' }).expect(403);
+      expect(blocked.body.code).toBe('ACCOUNT_SUSPENDED');
+      await api().post('/v1/auth/login').send({ identifier: 'troll', password: 'otra-cosa' }).expect(401);
+      // Sus denuncias abiertas quedan atendidas y no puede volver a registrarse con el mismo correo.
+      expect(await db.report.count({ where: { targetOwnerId: u.id, status: 'OPEN' } })).toBe(0);
+      await api().post('/v1/auth/register').send({ email: 'troll@test.com', username: 'troll2', password: 'secreto123', acceptTerms: true }).expect(409);
+
+      await api().post(`/v1/admin/users/${u.id}/restore`).set(auth('mod')).send({}).expect(403);
+      await api().post(`/v1/admin/users/${u.id}/restore`).set(auth('boss')).send({ note: 'apelación aceptada' }).expect(204);
+      await api().post('/v1/auth/login').send({ identifier: 'troll', password: 'secreto123' }).expect(200);
+      await api().get(`/v1/posts/${p.id}`).set(auth('carlos')).expect(200);
+      await api().post(`/v1/admin/users/${u.id}/restore`).set(auth('boss')).send({}).expect(404); // ya no está suspendida
+      expect(await db.moderationAction.count({ where: { targetId: u.id, action: { in: ['SUSPEND_USER', 'RESTORE_USER'] } } })).toBe(2);
+    });
+
+    it('no se puede suspender a una cuenta del equipo', async () => {
+      const r = (await report('berta', 'USER', ids.mod, 'OTHER').expect(200)).body;
+      await resolve('boss', r.id, 'SUSPEND_USER').expect(403);
+      expect((await db.user.findUniqueOrThrow({ where: { id: ids.mod } })).suspendedAt).toBeNull();
+    });
+  });
 });

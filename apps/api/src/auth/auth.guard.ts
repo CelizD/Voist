@@ -31,7 +31,8 @@ export class RolesGuard implements CanActivate {
   constructor(private readonly reflector: Reflector) {}
 
   canActivate(ctx: ExecutionContext) {
-    const roles = this.reflector.get<Role[] | undefined>('roles', ctx.getHandler());
+    // El del método manda sobre el de la clase (p. ej. un controlador de moderadores con una ruta solo de administradores).
+    const roles = this.reflector.getAllAndOverride<Role[] | undefined>('roles', [ctx.getHandler(), ctx.getClass()]);
     if (!roles?.length) return true;
     const user = ctx.switchToHttp().getRequest().user as JwtPayload | undefined;
     if (!user) return false;
