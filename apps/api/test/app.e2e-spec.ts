@@ -4,6 +4,7 @@ import { JwtService } from '@nestjs/jwt';
 import { PrismaClient } from '@prisma/client';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import request from 'supertest';
+import { SanctionsService } from '../src/moderation/sanctions.service';
 
 process.env.JWT_SECRET = 'e2e-secret';
 process.env.DISABLE_AUDIO_QUEUE = '1';
@@ -2292,6 +2293,228 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       const r = await api().post(`/v1/posts/${p.id}/replies`).set(auth('gabi')).set('X-Forwarded-For', `10.4.2.${++ip}`).send({ assetId: a.id }).expect(201);
       const items = (await inbox('kati')).items;
       expect(items.find((i: any) => i.type === 'REPLY').link).toBe(`/replies/${r.body.id}`);
+    });
+  });
+
+  describe('F11: severidad, ocultado preventivo, sanciones y apelaciones', () => {
+    let n = 0;
+    let ip = 0;
+    const bcrypt = require('bcryptjs');
+    const mkPost = (authorKey: string) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `f11-${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/f11-${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000],
+        } as any,
+      });
+    const withPassword = async (name: string) => {
+      const u = await db.user.create({ data: { email: `${name}@test.com`, username: name, passwordHash: await bcrypt.hash('secreto123', 4), termsAcceptedAt: new Date() } });
+      ids[name] = u.id;
+      tokens[name] = app.get(JwtService).sign({ sub: u.id, role: 'USER' });
+    };
+    const staff = async (name: string, role: 'MODERATOR' | 'ADMIN') => {
+      await seedUser(name);
+      await db.user.update({ where: { id: ids[name] }, data: { role } });
+      tokens[name] = app.get(JwtService).sign({ sub: ids[name], role });
+    };
+    const fwd = (r: request.Test) => r.set('X-Forwarded-For', `10.11.0.${++ip}`);
+    const report = (as: string, targetType: string, targetId: string, reason = 'SPAM') =>
+      api().post('/v1/reports').set(auth(as)).send({ targetType, targetId, reason }).expect(200).then((r) => r.body);
+    const resolve = (as: string, id: string, action: string, extra: Record<string, unknown> = {}) =>
+      api().post(`/v1/admin/reports/${id}/resolve`).set(auth(as)).send({ action, ...extra });
+    const login = (id: string) => fwd(api().post('/v1/auth/login')).send({ identifier: id, password: 'secreto123' });
+    const mine = async (as: string) => (await api().get('/v1/sanctions/me').set(auth(as)).expect(200)).body.items;
+    const codes = async (name: string) => (await db.notification.findMany({ where: { userId: ids[name], type: 'SECURITY' } })).map((x) => x.code);
+
+    beforeAll(async () => {
+      for (const u of ['f11r1', 'f11r2', 'f11r3', 'f11obs']) await seedUser(u);
+      for (const u of ['f11tina', 'f11ugo', 'f11vera', 'f11walt', 'f11yola', 'f11zeke']) await withPassword(u);
+      await staff('f11mod', 'MODERATOR');
+      await staff('f11boss', 'ADMIN');
+      await staff('f11boss2', 'ADMIN');
+      app.getHttpAdapter().getInstance().set('trust proxy', true);
+    });
+
+    it('la severidad sale del motivo, fija el plazo y ordena la cola: lo grave primero aunque sea más nuevo', async () => {
+      const spam = await mkPost('f11tina');
+      const grave = await mkPost('f11ugo');
+      const a = await report('f11r1', 'POST', spam.id, 'SPAM');
+      const b = await report('f11r1', 'POST', grave.id, 'ILLEGAL');
+      const rows = await db.report.findMany({ where: { id: { in: [a.id, b.id] } } });
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      expect(byId.get(a.id)!.severity).toBe('MEDIUM');
+      expect(byId.get(b.id)!.severity).toBe('CRITICAL');
+      const hours = (r: any) => Math.round((r.dueAt.getTime() - r.createdAt.getTime()) / 3_600_000);
+      expect(hours(byId.get(a.id))).toBe(48);
+      expect(hours(byId.get(b.id))).toBe(1);
+      const q = (await api().get('/v1/admin/reports?status=OPEN&limit=50').set(auth('f11mod')).expect(200)).body.items;
+      const ia = q.findIndex((x: any) => x.id === a.id);
+      const ib = q.findIndex((x: any) => x.id === b.id);
+      expect(ib).toBeGreaterThanOrEqual(0);
+      expect(ib).toBeLessThan(ia);
+      expect(q[ib].severity).toBe('CRITICAL');
+      expect(q[ib].overdue).toBe(false);
+      // Un plazo vencido se marca.
+      await db.report.update({ where: { id: a.id }, data: { dueAt: new Date(Date.now() - 1000) } });
+      const q2 = (await api().get('/v1/admin/reports?status=OPEN&limit=50').set(auth('f11mod')).expect(200)).body.items;
+      expect(q2.find((x: any) => x.id === a.id).overdue).toBe(true);
+    });
+
+    it('una denuncia crítica oculta la publicación al instante; descartarla la devuelve y avisa', async () => {
+      const p = await mkPost('f11tina');
+      await api().get(`/v1/posts/${p.id}`).set(auth('f11obs')).expect(200);
+      const r = await report('f11r1', 'POST', p.id, 'VIOLENCE');
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).hiddenAt).not.toBeNull();
+      await api().get(`/v1/posts/${p.id}`).set(auth('f11obs')).expect(404);
+      expect(await codes('f11tina')).toContain('CONTENT_HIDDEN');
+      expect(await db.moderationAction.count({ where: { targetId: p.id, action: 'HIDE_CONTENT' } })).toBe(1);
+      await resolve('f11mod', r.id, 'DISMISS').expect(200);
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).hiddenAt).toBeNull();
+      await api().get(`/v1/posts/${p.id}`).set(auth('f11obs')).expect(200);
+      expect(await codes('f11tina')).toContain('CONTENT_RESTORED');
+    });
+
+    it('un motivo grave (HIGH) oculta con 2 personas distintas, no con 1; el spam no oculta nunca', async () => {
+      const p = await mkPost('f11ugo');
+      await report('f11r1', 'POST', p.id, 'HARASSMENT');
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).hiddenAt).toBeNull();
+      await report('f11r1', 'POST', p.id, 'HARASSMENT'); // la misma persona otra vez no suma
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).hiddenAt).toBeNull();
+      await report('f11r2', 'POST', p.id, 'HATE');
+      expect((await db.post.findUniqueOrThrow({ where: { id: p.id } })).hiddenAt).not.toBeNull();
+      const s = await mkPost('f11ugo');
+      for (const u of ['f11r1', 'f11r2', 'f11r3']) await report(u, 'POST', s.id, 'SPAM');
+      expect((await db.post.findUniqueOrThrow({ where: { id: s.id } })).hiddenAt).toBeNull();
+    });
+
+    it('advertencia: queda en el historial, avisa, se puede apelar una vez y solo la persona afectada', async () => {
+      const p = await mkPost('f11vera');
+      const r = await report('f11r1', 'POST', p.id, 'OTHER');
+      await resolve('f11mod', r.id, 'WARN_USER', { note: 'tono agresivo' }).expect(200);
+      expect(await codes('f11vera')).toContain('SANCTION_WARNING');
+      const [w] = await mine('f11vera');
+      expect(w).toMatchObject({ type: 'WARNING', reason: 'tono agresivo', active: false, appealable: true, appeal: null });
+      expect(await mine('f11obs')).toEqual([]);
+      await api().post('/v1/appeals').set(auth('f11obs')).send({ sanctionId: w.id, message: 'No es mía, pero lo intento' }).expect(404);
+      await api().post('/v1/appeals').set(auth('f11vera')).send({ sanctionId: w.id, message: 'corto' }).expect(400);
+      await api().post('/v1/appeals').set(auth('f11vera')).send({ sanctionId: w.id, message: 'Era una broma entre amigos, no acoso' }).expect(200);
+      await api().post('/v1/appeals').set(auth('f11vera')).send({ sanctionId: w.id, message: 'Otra vez la misma apelación' }).expect(409);
+      expect((await mine('f11vera'))[0]).toMatchObject({ appealable: false, appeal: { status: 'OPEN' } });
+      // Un moderador no avisa a una cuenta del equipo.
+      const rs = await report('f11r1', 'USER', ids.f11mod, 'OTHER');
+      await resolve('f11boss', rs.id, 'WARN_USER').expect(403);
+    });
+
+    it('suspensión temporal: login explica hasta cuándo; al vencer se levanta sola (login y barrido)', async () => {
+      const r = await report('f11r1', 'USER', ids.f11walt, 'HARASSMENT');
+      await resolve('f11mod', r.id, 'SUSPEND_USER', { days: 3 }).expect(403); // solo administradores
+      await resolve('f11boss', r.id, 'SUSPEND_USER', { days: 0 }).expect(400);
+      await resolve('f11boss', r.id, 'SUSPEND_USER', { days: 9999 }).expect(400);
+      await resolve('f11boss', r.id, 'SUSPEND_USER', { days: 3, note: 'acoso' }).expect(200);
+      const blocked = await login('f11walt').expect(403);
+      expect(blocked.body).toMatchObject({ code: 'ACCOUNT_SUSPENDED', banned: false });
+      const until = new Date(blocked.body.until).getTime();
+      expect(until).toBeGreaterThan(Date.now() + 2.9 * 86_400_000);
+      expect(until).toBeLessThan(Date.now() + 3.1 * 86_400_000);
+      const [s] = await mine('f11boss').catch(() => [] as any[]); // no es suyo: vacío
+      expect(s).toBeUndefined();
+      const hist = (await api().get(`/v1/admin/users/${ids.f11walt}/sanctions`).set(auth('f11mod')).expect(200)).body.items;
+      expect(hist[0]).toMatchObject({ type: 'SUSPENSION', active: true, moderatorId: ids.f11boss });
+
+      // Vence: el siguiente login la levanta y todo vuelve.
+      await db.user.update({ where: { id: ids.f11walt }, data: { suspendedUntil: new Date(Date.now() - 1000) } });
+      await login('f11walt').expect(200);
+      const row = await db.user.findUniqueOrThrow({ where: { id: ids.f11walt } });
+      expect([row.suspendedAt, row.deletedAt, row.suspendedUntil]).toEqual([null, null, null]);
+
+      // Y el barrido periódico reactiva sin que la persona entre.
+      const r2 = await report('f11r2', 'USER', ids.f11yola, 'HARASSMENT');
+      await resolve('f11boss', r2.id, 'SUSPEND_USER', { days: 1 }).expect(200);
+      await db.user.update({ where: { id: ids.f11yola }, data: { suspendedUntil: new Date(Date.now() - 1000) } });
+      expect(await app.get(SanctionsService).liftExpired()).toBe(1);
+      expect((await db.user.findUniqueOrThrow({ where: { id: ids.f11yola } })).suspendedAt).toBeNull();
+      // Sin duración no vence nunca por sí sola.
+      const r3 = await report('f11r3', 'USER', ids.f11yola, 'HARASSMENT');
+      await resolve('f11boss', r3.id, 'SUSPEND_USER').expect(200);
+      expect(await app.get(SanctionsService).liftExpired(new Date(Date.now() + 400 * 86_400_000))).toBe(0);
+    });
+
+    it('baja permanente: no vence, bloquea el registro y el login; se apela con credenciales y otra persona la revoca', async () => {
+      const r = await report('f11r1', 'USER', ids.f11zeke, 'ILLEGAL');
+      await resolve('f11mod', r.id, 'BAN_USER').expect(403);
+      await resolve('f11boss', r.id, 'BAN_USER', { note: 'material ilegal' }).expect(200);
+      const blocked = await login('f11zeke').expect(403);
+      expect(blocked.body).toMatchObject({ code: 'ACCOUNT_SUSPENDED', banned: true, until: null });
+      await api().post('/v1/auth/register').send({ email: 'f11zeke@test.com', username: 'f11zeke2', password: 'secreto123', acceptTerms: true }).expect(409);
+      expect(await app.get(SanctionsService).liftExpired(new Date(Date.now() + 999 * 86_400_000))).toBe(0);
+      // Aunque alguien manipule la fecha, una baja no se levanta ni por el barrido ni por el login.
+      await db.user.update({ where: { id: ids.f11zeke }, data: { suspendedUntil: new Date(Date.now() - 1000) } });
+      expect(await app.get(SanctionsService).liftExpired()).toBe(0);
+      await login('f11zeke').expect(403);
+      expect((await db.user.findUniqueOrThrow({ where: { id: ids.f11zeke } })).suspendedAt).not.toBeNull();
+
+      // Con credenciales: historial y apelación. Sin ellas, nada.
+      await fwd(api().post('/v1/appeals/history')).send({ identifier: 'f11zeke', password: 'mala-clave' }).expect(401);
+      const hist = (await fwd(api().post('/v1/appeals/history')).send({ identifier: 'f11zeke', password: 'secreto123' }).expect(200)).body.items;
+      expect(hist[0]).toMatchObject({ type: 'BAN', active: true, appealable: true });
+      await fwd(api().post('/v1/appeals/by-credentials')).send({ identifier: 'f11zeke', password: 'mala-clave', sanctionId: hist[0].id, message: 'Fue un error de mi cuenta' }).expect(401);
+      await fwd(api().post('/v1/appeals/by-credentials')).send({ identifier: 'f11zeke', password: 'secreto123', sanctionId: hist[0].id, message: 'Fue un error, hackearon mi cuenta' }).expect(200);
+
+      const open = (await api().get('/v1/admin/appeals?status=OPEN').set(auth('f11mod')).expect(200)).body.items;
+      const ap = open.find((a: any) => a.user.username === 'f11zeke');
+      expect(ap).toMatchObject({ message: 'Fue un error, hackearon mi cuenta', sanction: { type: 'BAN' } });
+      await api().post(`/v1/admin/appeals/${ap.id}/resolve`).set(auth('f11mod')).send({ decision: 'OVERTURNED' }).expect(403); // no es administrador
+      await api().post(`/v1/admin/appeals/${ap.id}/resolve`).set(auth('f11boss')).send({ decision: 'OVERTURNED' }).expect(403); // él impuso la baja
+      await api().post(`/v1/admin/appeals/${ap.id}/resolve`).set(auth('f11boss2')).send({ decision: 'OVERTURNED', note: 'cuenta comprometida' }).expect(200);
+      await api().post(`/v1/admin/appeals/${ap.id}/resolve`).set(auth('f11boss2')).send({ decision: 'UPHELD' }).expect(409);
+      await login('f11zeke').expect(200);
+      const row = await db.user.findUniqueOrThrow({ where: { id: ids.f11zeke } });
+      expect([row.suspendedAt, row.bannedAt]).toEqual([null, null]);
+      expect(await codes('f11zeke')).toContain('APPEAL_OVERTURNED');
+      expect((await mine('f11zeke'))[0]).toMatchObject({ active: false, appeal: { status: 'OVERTURNED' } });
+      expect((await mine('f11zeke'))[0].revokedAt).not.toBeNull();
+    });
+
+    it('retirar una publicación queda en el historial; si la apelación prospera vuelve, y si no, sigue retirada', async () => {
+      const p = await mkPost('f11tina');
+      const q = await mkPost('f11tina');
+      const r1 = await report('f11r1', 'POST', p.id, 'OTHER');
+      const r2 = await report('f11r1', 'POST', q.id, 'OTHER');
+      await resolve('f11mod', r1.id, 'REMOVE_CONTENT', { note: 'engañoso' }).expect(200);
+      await resolve('f11mod', r2.id, 'REMOVE_CONTENT').expect(200);
+      expect(await codes('f11tina')).toContain('CONTENT_REMOVED');
+      await api().get(`/v1/posts/${p.id}`).set(auth('f11obs')).expect(404);
+      const items = (await mine('f11tina')).filter((x: any) => x.type === 'REMOVAL');
+      expect(items).toHaveLength(2);
+      const s1 = items.find((x: any) => x.reason === 'engañoso');
+      const s2 = items.find((x: any) => x.id !== s1.id);
+      for (const s of [s1, s2]) await api().post('/v1/appeals').set(auth('f11tina')).send({ sanctionId: s.id, message: 'Creo que fue un error' }).expect(200);
+      const open = (await api().get('/v1/admin/appeals?status=OPEN&limit=50').set(auth('f11boss')).expect(200)).body.items;
+      const a1 = open.find((a: any) => a.sanction.id === s1.id);
+      const a2 = open.find((a: any) => a.sanction.id === s2.id);
+      await api().post(`/v1/admin/appeals/${a1.id}/resolve`).set(auth('f11boss')).send({ decision: 'OVERTURNED' }).expect(200);
+      await api().post(`/v1/admin/appeals/${a2.id}/resolve`).set(auth('f11boss')).send({ decision: 'UPHELD', note: 'sigue incumpliendo' }).expect(200);
+      await api().get(`/v1/posts/${p.id}`).set(auth('f11obs')).expect(200);
+      await api().get(`/v1/posts/${q.id}`).set(auth('f11obs')).expect(404);
+      expect(await codes('f11tina')).toEqual(expect.arrayContaining(['APPEAL_OVERTURNED', 'APPEAL_UPHELD']));
+      const after = await mine('f11tina');
+      expect(after.find((x: any) => x.id === s2.id)).toMatchObject({ appeal: { status: 'UPHELD' }, appealable: false });
+      expect(await db.moderationAction.count({ where: { action: 'RESOLVE_APPEAL', targetId: ids.f11tina } })).toBe(2);
+    });
+
+    it('un administrador que restaura la cuenta revoca la suspensión en el historial', async () => {
+      const r = await report('f11r1', 'USER', ids.f11ugo, 'HARASSMENT');
+      await resolve('f11boss', r.id, 'SUSPEND_USER', { days: 5 }).expect(200);
+      await api().post(`/v1/admin/users/${ids.f11ugo}/restore`).set(auth('f11boss')).send({}).expect(204);
+      const hist = (await api().get(`/v1/admin/users/${ids.f11ugo}/sanctions`).set(auth('f11boss')).expect(200)).body.items;
+      expect(hist.find((x: any) => x.type === 'SUSPENSION')).toMatchObject({ active: false });
+      expect(hist.find((x: any) => x.type === 'SUSPENSION').revokedAt).not.toBeNull();
+    });
+
+    it('el enlace de los avisos de moderación lleva al historial', async () => {
+      const items = (await api().get('/v1/notifications').set(auth('f11vera')).expect(200)).body.items;
+      const w = items.find((i: any) => i.code === 'SANCTION_WARNING');
+      expect(w.link).toBe('/sanctions');
     });
   });
 });

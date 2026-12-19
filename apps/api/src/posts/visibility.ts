@@ -6,7 +6,7 @@ import { FollowStatus, Prisma, ProcessingStatus } from '@prisma/client';
  * sus publicaciones, incluso las "públicas", a seguidores aceptados.
  */
 export function postVisibleWhere(viewerId?: string): Prisma.PostWhereInput {
-  const base: Prisma.PostWhereInput = { deletedAt: null, status: ProcessingStatus.READY, author: { deletedAt: null } };
+  const base: Prisma.PostWhereInput = { deletedAt: null, hiddenAt: null, status: ProcessingStatus.READY, author: { deletedAt: null } };
   if (!viewerId) {
     return { ...base, audience: 'PUBLIC', author: { deletedAt: null, isPrivate: false } };
   }

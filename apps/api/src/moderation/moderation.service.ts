@@ -1,31 +1,48 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { ModerationActionType, Prisma, ReportStatus, Role } from '@prisma/client';
 import { StorageService } from '../audio/storage.service';
 import { InteractionsService } from '../interactions/interactions.service';
+import { NotificationsService } from '../notifications/notifications.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { SanctionsService } from './sanctions.service';
 
 const PREVIEW_TTL_S = 300;
 const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 20, 1), 50);
 const USER_SELECT = { id: true, username: true, displayName: true, role: true, suspendedAt: true, deletedAt: true } satisfies Prisma.UserSelect;
 const RANK: Record<Role, number> = { USER: 0, MODERATOR: 1, ADMIN: 2, SUPERADMIN: 3 };
 
-export type ResolveAction = 'DISMISS' | 'REMOVE_CONTENT' | 'SUSPEND_USER';
+export type ResolveAction = 'DISMISS' | 'REMOVE_CONTENT' | 'WARN_USER' | 'SUSPEND_USER' | 'BAN_USER';
+
+const SWEEP_MS = 5 * 60_000;
 
 /** Cola de denuncias y acciones de moderación (todo queda en `ModerationAction`). */
 @Injectable()
-export class ModerationService {
+export class ModerationService implements OnModuleInit, OnModuleDestroy {
+  private sweeper?: NodeJS.Timeout;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
     private readonly interactions: InteractionsService,
+    private readonly sanctions: SanctionsService,
+    private readonly notifications: NotificationsService,
   ) {}
+
+  /** Reactiva las suspensiones temporales vencidas (además de hacerlo al iniciar sesión). */
+  onModuleInit() {
+    if (process.env.NODE_ENV === 'test') return;
+    this.sweeper = setInterval(() => { this.sanctions.liftExpired().catch(() => undefined); }, SWEEP_MS);
+    this.sweeper.unref();
+  }
+
+  onModuleDestroy() { if (this.sweeper) clearInterval(this.sweeper); }
 
   async list(status: ReportStatus | undefined, cursor?: string, limit?: number) {
     const take = clampLimit(limit);
     const rows = await this.prisma.report.findMany({
       where: status ? { status } : {},
-      // Lo más denunciado no importa tanto como lo más antiguo sin atender.
-      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: take + 1,
+      // Primero lo más grave (CRITICAL…LOW) y, dentro de cada nivel, lo más antiguo sin atender.
+      orderBy: [{ severity: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }], take: take + 1,
       include: { reporter: { select: { username: true } } },
       ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
     });
@@ -34,6 +51,7 @@ export class ModerationService {
     const byId = new Map(owners.map((u) => [u.id, u]));
     const items = await Promise.all(page.map(async (r) => ({
       id: r.id, status: r.status, targetType: r.targetType, targetId: r.targetId, reason: r.reason, createdAt: r.createdAt,
+      severity: r.severity, dueAt: r.dueAt, overdue: r.status === 'OPEN' && !!r.dueAt && r.dueAt < new Date(),
       reporter: r.reporter.username, owner: byId.get(r.targetOwnerId) ?? null,
       openReportsOnTarget: await this.prisma.report.count({ where: { targetType: r.targetType, targetId: r.targetId, status: 'OPEN' } }),
     })));
@@ -49,7 +67,7 @@ export class ModerationService {
     let audioKey: string | null | undefined;
     if (r.targetType === 'POST') {
       const p = await this.prisma.post.findUnique({ where: { id: r.targetId } });
-      if (p) { target = { type: 'POST', id: p.id, exists: true, removed: !!p.deletedAt, title: p.title, description: p.description, durationMs: p.durationMs, audience: p.audience }; audioKey = p.audioKey; }
+      if (p) { target = { type: 'POST', id: p.id, exists: true, removed: !!p.deletedAt, title: p.title, description: p.description, durationMs: p.durationMs, audience: p.audience, hidden: !!p.hiddenAt }; audioKey = p.audioKey; }
     } else if (r.targetType === 'REPLY') {
       const x = await this.prisma.reply.findUnique({ where: { id: r.targetId } });
       if (x) { target = { type: 'REPLY', id: x.id, exists: true, removed: !!x.deletedAt, postId: x.postId, durationMs: x.durationMs }; audioKey = x.audioKey; }
@@ -68,7 +86,7 @@ export class ModerationService {
       select: { id: true, reason: true, details: true, status: true, createdAt: true, reporter: { select: { username: true } } },
     });
     return {
-      report: { id: r.id, status: r.status, reason: r.reason, details: r.details, createdAt: r.createdAt, resolvedAt: r.resolvedAt, resolution: r.resolution, reporter: r.reporter.username },
+      report: { id: r.id, status: r.status, reason: r.reason, severity: r.severity, dueAt: r.dueAt, details: r.details, createdAt: r.createdAt, resolvedAt: r.resolvedAt, resolution: r.resolution, reporter: r.reporter.username },
       owner, target, previewUrl, previewExpiresInSeconds: previewUrl ? PREVIEW_TTL_S : null,
       privateAudio: isPrivate && !!audioKey, // hay audio, pero solo con `POST /reports/:id/access`
       others: others.map((o) => ({ ...o, reporter: o.reporter.username })),
@@ -93,7 +111,7 @@ export class ModerationService {
     return { previewUrl: await this.storage.presignGet(m.audioKey, PREVIEW_TTL_S), previewExpiresInSeconds: PREVIEW_TTL_S };
   }
 
-  async resolve(moderator: { id: string; role: Role }, reportId: string, action: ResolveAction, note?: string) {
+  async resolve(moderator: { id: string; role: Role }, reportId: string, action: ResolveAction, note?: string, days?: number) {
     const report = await this.prisma.report.findUnique({ where: { id: reportId } });
     if (!report) throw new NotFoundException('Denuncia no encontrada');
     if (report.status !== 'OPEN') throw new ConflictException('Esta denuncia ya está resuelta');
@@ -103,22 +121,29 @@ export class ModerationService {
     const close = (where: Prisma.ReportWhereInput, status: ReportStatus) =>
       this.prisma.report.updateMany({ where, data: { status, resolvedAt: now, resolvedById: moderator.id, resolution } });
 
+    const isUserAction = action === 'SUSPEND_USER' || action === 'BAN_USER';
     if (action === 'DISMISS') {
       await close(sameTarget, 'DISMISSED');
+      // Si el contenido estaba oculto a la espera de revisión, vuelve.
+      if (report.targetType === 'POST') await this.unhide(report.targetId, report.targetOwnerId, moderator.id);
     } else if (action === 'REMOVE_CONTENT') {
       if (report.targetType === 'USER') throw new BadRequestException('Una persona no es contenido: usa suspender');
       await this.removeContent(report.targetType, report.targetId);
+      await this.sanctions.recordRemoval(moderator.id, report.targetOwnerId, note ?? report.reason, { type: report.targetType, id: report.targetId }, reportId);
+      await close(sameTarget, 'ACTIONED');
+    } else if (action === 'WARN_USER') {
+      await this.sanctions.warn(moderator.id, report.targetOwnerId, note ?? report.reason, reportId);
       await close(sameTarget, 'ACTIONED');
     } else {
       if (RANK[moderator.role] < RANK.ADMIN) throw new ForbiddenException('Solo un administrador puede suspender cuentas');
-      await this.suspend(report.targetOwnerId, note ?? report.reason);
+      await this.sanctions.restrict(moderator.id, report.targetOwnerId, action === 'BAN_USER' ? 'BAN' : 'SUSPENSION', note ?? report.reason, { days: action === 'SUSPEND_USER' ? days : undefined, reportId });
       // La cuenta ya está atendida: se cierran todas sus denuncias abiertas.
       await close({ targetOwnerId: report.targetOwnerId, status: 'OPEN' }, 'ACTIONED');
     }
     await this.prisma.moderationAction.create({
       // Suspender actúa sobre la persona, aunque la denuncia fuera de una publicación.
-      data: action === 'SUSPEND_USER'
-        ? { moderatorId: moderator.id, reportId, targetType: 'USER', targetId: report.targetOwnerId, action, note: note ?? null }
+      data: isUserAction
+        ? { moderatorId: moderator.id, reportId, targetType: 'USER', targetId: report.targetOwnerId, action, note: `${days ? `${days} días. ` : ''}${note ?? ''}`.trim() || null }
         : { moderatorId: moderator.id, reportId, targetType: report.targetType, targetId: report.targetId, action, note: note ?? null },
     });
     return { id: reportId, status: action === 'DISMISS' ? 'DISMISSED' : 'ACTIONED' };
@@ -136,16 +161,12 @@ export class ModerationService {
     }
   }
 
-  private async suspend(userId: string, reason: string) {
-    const user = await this.prisma.user.findUnique({ where: { id: userId } });
-    if (!user) throw new NotFoundException('Usuario no encontrado');
-    if (user.role !== 'USER') throw new ForbiddenException('No se puede suspender a una cuenta del equipo');
-    const now = new Date();
-    // `deletedAt` hace que todo (perfil, publicaciones, respuestas, chats) deje de verse; `suspendedAt` lo distingue de un borrado propio.
-    await this.prisma.$transaction([
-      this.prisma.user.update({ where: { id: userId }, data: { suspendedAt: now, suspensionReason: reason.slice(0, 500), deletedAt: user.deletedAt ?? now } }),
-      this.prisma.refreshToken.updateMany({ where: { userId, revokedAt: null }, data: { revokedAt: now } }),
-    ]);
+  /** Devuelve una publicación oculta por denuncias y avisa a su autor. */
+  private async unhide(postId: string, ownerId: string, moderatorId: string) {
+    const res = await this.prisma.post.updateMany({ where: { id: postId, hiddenAt: { not: null } }, data: { hiddenAt: null } });
+    if (!res.count) return;
+    await this.prisma.moderationAction.create({ data: { moderatorId, targetType: 'POST', targetId: postId, action: ModerationActionType.RESTORE_CONTENT } });
+    await this.notifications.notifySecurity(ownerId, 'CONTENT_RESTORED', postId);
   }
 
   /** Levanta una suspensión (solo administradores). */
@@ -153,7 +174,7 @@ export class ModerationService {
     if (RANK[moderator.role] < RANK.ADMIN) throw new ForbiddenException('Solo un administrador puede restaurar cuentas');
     const user = await this.prisma.user.findUnique({ where: { id: userId } });
     if (!user || !user.suspendedAt) throw new NotFoundException('Esa cuenta no está suspendida');
-    await this.prisma.user.update({ where: { id: userId }, data: { suspendedAt: null, suspensionReason: null, deletedAt: null } });
+    await this.sanctions.lift(userId);
     await this.prisma.moderationAction.create({
       data: { moderatorId: moderator.id, targetType: 'USER', targetId: userId, action: ModerationActionType.RESTORE_USER, note: note ?? null },
     });

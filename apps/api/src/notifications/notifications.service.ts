@@ -11,12 +11,21 @@ const ACTOR_SELECT = { id: true, username: true, displayName: true } satisfies P
 const clampLimit = (n?: number) => Math.min(Math.max(Number(n) || 20, 1), 50);
 const MAX_DEVICES = 10;
 
-export type SecurityCode = 'NEW_LOGIN' | 'PASSWORD_RESET' | 'SESSIONS_REVOKED';
+export type SecurityCode =
+  | 'NEW_LOGIN' | 'PASSWORD_RESET' | 'SESSIONS_REVOKED'
+  // Avisos de moderación (F11): tampoco se pueden apagar, porque la persona tiene derecho a saberlo y a apelar.
+  | 'SANCTION_WARNING' | 'CONTENT_REMOVED' | 'CONTENT_HIDDEN' | 'CONTENT_RESTORED' | 'APPEAL_UPHELD' | 'APPEAL_OVERTURNED';
 
 const SECURITY_TEXT: Record<SecurityCode, string> = {
   NEW_LOGIN: 'Iniciaron sesión en un dispositivo nuevo. Si no fuiste tú, cambia tu contraseña.',
   PASSWORD_RESET: 'Se cambió la contraseña de tu cuenta. Si no fuiste tú, escríbenos de inmediato.',
   SESSIONS_REVOKED: 'Cerramos todas tus sesiones por actividad sospechosa. Vuelve a iniciar sesión.',
+  SANCTION_WARNING: 'Recibiste una advertencia por incumplir las normas de la comunidad. Puedes apelarla.',
+  CONTENT_REMOVED: 'Retiramos una de tus publicaciones por incumplir las normas. Puedes apelar.',
+  CONTENT_HIDDEN: 'Ocultamos una de tus publicaciones mientras la revisamos.',
+  CONTENT_RESTORED: 'Revisamos tu publicación y volvió a estar visible.',
+  APPEAL_UPHELD: 'Revisamos tu apelación y mantenemos la decisión.',
+  APPEAL_OVERTURNED: 'Revisamos tu apelación y revocamos la sanción.',
 };
 
 export interface NotifyInput {
@@ -82,7 +91,7 @@ export class NotificationsService {
       const prefs = await this.getPrefs(userId);
       if (!prefs.push) return;
       const devices = await this.prisma.pushDevice.findMany({ where: { userId } });
-      const msg: PushMessage = { title: 'voist. · Seguridad', body: SECURITY_TEXT[code], data: { type: 'SECURITY', code, link: linkFor({ type: 'SECURITY' }) }, collapseKey: `SECURITY:${code}` };
+      const msg: PushMessage = { title: 'voist. · Seguridad', body: SECURITY_TEXT[code], data: { type: 'SECURITY', code, link: linkFor({ type: 'SECURITY', code }) }, collapseKey: `SECURITY:${code}` };
       await this.deliver(devices, msg);
     } catch (e) {
       this.log.warn(`No se pudo crear la alerta de seguridad: ${(e as Error).message}`);
@@ -215,7 +224,7 @@ export class NotificationsService {
       items: groupNotifications(items).map(({ head: r, rows: all }) => ({
         id: r.id, type: r.type, code: r.code, actor: r.actor, postId: r.postId, postTitle: r.post?.title ?? null,
         replyId: r.replyId, createdAt: r.createdAt, read: all.every((x) => x.readAt !== null),
-        link: linkFor({ type: r.type, postId: r.postId, replyId: r.replyId, username: r.actor?.username }),
+        link: linkFor({ type: r.type, postId: r.postId, replyId: r.replyId, username: r.actor?.username, code: r.code }),
         count: all.length,
         actors: all.filter((x) => x.actor).slice(0, MAX_GROUP_ACTORS).map((x) => x.actor),
         ids: all.map((x) => x.id),

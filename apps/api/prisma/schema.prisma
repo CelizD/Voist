@@ -41,22 +41,25 @@ enum ListenSessionStatus {
 }
 
 model User {
-  id               String    @id @default(uuid())
-  email            String    @unique
-  username         String    @unique
+  id               String     @id @default(uuid())
+  email            String     @unique
+  username         String     @unique
   passwordHash     String?
   displayName      String?
   bio              String?
   avatarKey        String?
   voiceBioKey      String?
-  isPrivate        Boolean   @default(false)
-  role             Role      @default(USER)
-  emailVerified    Boolean   @default(false)
+  isPrivate        Boolean    @default(false)
+  role             Role       @default(USER)
+  emailVerified    Boolean    @default(false)
   termsAcceptedAt  DateTime?
-  createdAt        DateTime  @default(now())
+  createdAt        DateTime   @default(now())
   deletedAt        DateTime?
   // Suspensión por moderación: además de este registro se pone `deletedAt` para que todo lo oculte.
   suspendedAt      DateTime?
+  suspendedUntil   DateTime? // suspensión temporal: se levanta sola al vencer
+  bannedAt         DateTime? // baja permanente
+  sanctions        Sanction[] @relation("sanctioned")
   suspensionReason String?
 
   posts              Post[]
@@ -126,6 +129,7 @@ model Post {
   listenMode     ListenMode       @default(UNLIMITED)
   status         ProcessingStatus @default(UPLOADING)
   pinned         Boolean          @default(false)
+  hiddenAt       DateTime? // oculto por denuncias a la espera de revisión
   createdAt      DateTime         @default(now())
   deletedAt      DateTime?
   assetId        String?          @unique
@@ -526,22 +530,24 @@ enum ReportStatus {
 
 // Denuncia de contenido o de una persona. Una persona denuncia cada cosa una sola vez.
 model Report {
-  id            String       @id @default(uuid())
+  id            String         @id @default(uuid())
   reporterId    String
   targetType    ReportTarget
   targetId      String
   targetOwnerId String // autor del contenido (o la persona denunciada); sin FK para conservar el registro
   reason        ReportReason
   details       String?
-  status        ReportStatus @default(OPEN)
-  createdAt     DateTime     @default(now())
+  status        ReportStatus   @default(OPEN)
+  createdAt     DateTime       @default(now())
   resolvedAt    DateTime?
   resolvedById  String?
   resolution    String? // acción tomada y nota
-  reporter      User         @relation("reporter", fields: [reporterId], references: [id], onDelete: Cascade)
+  severity      ReportSeverity @default(LOW) // según el motivo; ordena la cola (Plan Maestro: moderación proactiva)
+  dueAt         DateTime? // plazo de revisión según la severidad
+  reporter      User           @relation("reporter", fields: [reporterId], references: [id], onDelete: Cascade)
 
   @@unique([reporterId, targetType, targetId])
-  @@index([status, createdAt])
+  @@index([status, severity, createdAt])
   @@index([targetType, targetId])
   @@index([targetOwnerId])
 }
@@ -552,6 +558,67 @@ enum ModerationActionType {
   SUSPEND_USER
   RESTORE_USER
   ACCESS_PRIVATE_CONTENT
+  WARN_USER
+  BAN_USER
+  HIDE_CONTENT
+  RESTORE_CONTENT
+  RESOLVE_APPEAL
+}
+
+// De más a menos grave: el orden del enum es el orden de la cola.
+enum ReportSeverity {
+  CRITICAL
+  HIGH
+  MEDIUM
+  LOW
+}
+
+enum SanctionType {
+  WARNING
+  REMOVAL
+  SUSPENSION
+  BAN
+}
+
+enum AppealStatus {
+  OPEN
+  UPHELD // se mantiene la sanción
+  OVERTURNED // se revoca
+}
+
+// Historial de sanciones de una persona (F11.16-F11.19). Nunca se borra: revocar solo pone `revokedAt`.
+model Sanction {
+  id          String        @id @default(uuid())
+  userId      String
+  type        SanctionType
+  reason      String
+  reportId    String?
+  moderatorId String
+  contentType ReportTarget? // lo retirado, si es una retirada
+  contentId   String?
+  createdAt   DateTime      @default(now())
+  expiresAt   DateTime? // suspensión temporal
+  revokedAt   DateTime?
+  user        User          @relation("sanctioned", fields: [userId], references: [id], onDelete: Cascade)
+  appeals     Appeal[]
+
+  @@index([userId, createdAt])
+}
+
+model Appeal {
+  id           String       @id @default(uuid())
+  sanctionId   String
+  userId       String
+  message      String
+  status       AppealStatus @default(OPEN)
+  createdAt    DateTime     @default(now())
+  resolvedAt   DateTime?
+  resolvedById String?
+  resolution   String?
+  sanction     Sanction     @relation(fields: [sanctionId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([sanctionId])
 }
 
 // Registro de auditoría de lo que hace el equipo de moderación.

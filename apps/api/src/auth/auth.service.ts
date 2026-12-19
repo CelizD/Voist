@@ -7,6 +7,7 @@ import * as bcrypt from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { MailService } from '../mail/mail.service';
 import { NotificationsService } from '../notifications/notifications.service';
+import { liftIfExpired, suspendedError } from '../moderation/suspension';
 import { PrismaService } from '../prisma/prisma.service';
 import { LoginDto, RegisterDto } from './dto/auth.dto';
 import { OidcClaims } from './oidc.verifier';
@@ -50,13 +51,14 @@ export class AuthService {
 
   async login(dto: LoginDto) {
     const id = dto.identifier.toLowerCase();
-    const found = await this.prisma.user.findFirst({ where: { OR: [{ email: id }, { username: id }] } });
+    let found = await this.prisma.user.findFirst({ where: { OR: [{ email: id }, { username: id }] } });
+    if (found) found = await liftIfExpired(this.prisma, found);
     // Misma respuesta para usuario inexistente, borrado y contraseña errónea.
     const user = found && (!found.deletedAt || found.suspendedAt) ? found : null;
     const ok = user?.passwordHash ? await bcrypt.compare(dto.password, user.passwordHash) : false;
     if (!user || !ok) throw new UnauthorizedException('Credenciales inválidas');
     // Solo quien acierta la contraseña sabe que está suspendida.
-    if (user.suspendedAt) throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por incumplir las normas de la comunidad' });
+    if (user.suspendedAt) throw suspendedError(user);
     return this.issueTokens(user, dto.deviceId);
   }
 
@@ -119,15 +121,19 @@ export class AuthService {
       include: { user: true },
     });
     if (known) {
-      if (known.user.suspendedAt) throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por incumplir las normas de la comunidad' });
-      if (known.user.deletedAt) throw new UnauthorizedException('Cuenta eliminada');
-      return this.issueTokens(known.user, opts.deviceId);
+      const who = await liftIfExpired(this.prisma, known.user);
+      if (who.suspendedAt) throw suspendedError(who);
+      if (who.deletedAt) throw new UnauthorizedException('Cuenta eliminada');
+      return this.issueTokens(who, opts.deviceId);
     }
     if (!claims.email) throw new BadRequestException('El proveedor no entregó un correo');
 
     // Una cuenta suspendida no se puede saltar entrando con otra identidad del mismo correo.
-    const banned = await this.prisma.user.findFirst({ where: { email: claims.email, suspendedAt: { not: null } }, select: { id: true } });
-    if (banned) throw new ForbiddenException({ code: 'ACCOUNT_SUSPENDED', message: 'Tu cuenta está suspendida por incumplir las normas de la comunidad' });
+    const banned = await this.prisma.user.findFirst({ where: { email: claims.email, suspendedAt: { not: null } } });
+    if (banned) {
+      const now = await liftIfExpired(this.prisma, banned);
+      if (now.suspendedAt) throw suspendedError(now);
+    }
     const existing = await this.prisma.user.findFirst({ where: { email: claims.email, deletedAt: null } });
     if (existing) {
       if (!claims.emailVerified) throw new ConflictException('El correo del proveedor no está verificado');
