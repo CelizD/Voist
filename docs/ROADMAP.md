@@ -121,6 +121,15 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [x] Probado contra almacenamiento S3 real (moto en local, MinIO en CI): PUT firmado → complete → descarga de la imagen, borrado de la anterior, rechazo de archivos que no son imagen, y bio de voz procesada por el worker y descargable.
 - [ ] Pendiente: foto de otras personas en feeds, listas y comentarios (los listados siguen sin `avatarUrl`); recorte/encuadre de la foto; cámara; la URL firmada de la foto caduca en 1 h (se vuelve a pedir al refrescar el perfil); la bio de voz suena por el motor de audio compartido, así que los botones de la notificación no la controlan (igual que las respuestas); sin probar en dispositivo (galería, permisos de fotos en iOS).
 
+## Google y Apple en el cliente (F02.06)
+
+- [x] Botones «Continuar con Google / Apple» en inicio de sesión y registro. Solo aparecen los proveedores **configurados** en ese dispositivo (sin configuración no hay botones muertos). La app obtiene el `id_token` (`google_sign_in` 7, `sign_in_with_apple`) y el servidor lo verifica (`POST /auth/google|apple`).
+- [x] Cuenta nueva: el servidor responde `TERMS_REQUIRED` y la app pide aceptar los términos antes de reintentar con `acceptTerms`; cancelar en el proveedor no hace nada; 501 (servidor sin el proveedor) muestra un mensaje claro.
+- [ ] **Falta configurar, y no se puede hacer desde el repo** (necesita tus cuentas de Google Cloud y Apple Developer):
+  - Google: crear un ID de cliente **web** (el que va en `GOOGLE_CLIENT_IDS` del servidor) y uno de Android (paquete `app.voist.voist` + huella SHA-1) y uno de iOS. Compilar con `--dart-define=GOOGLE_SERVER_CLIENT_ID=<web>` y, en iOS, `--dart-define=GOOGLE_IOS_CLIENT_ID=<ios>`; en iOS además añadir el esquema URL invertido del ID de cliente en `Info.plist` (`CFBundleURLTypes`).
+  - Apple en iOS: activar la capacidad «Sign in with Apple» en Xcode (genera el `.entitlements`) y poner el Bundle ID en `APPLE_CLIENT_IDS`. Apple en Android: un Services ID + URL de retorno con dominio propio (`--dart-define=APPLE_SERVICE_ID=… --dart-define=APPLE_REDIRECT_URI=…`, y el Services ID también en `APPLE_CLIENT_IDS`).
+- [ ] Pendiente: **nada de esto se ha probado con un proveedor real** (solo con proveedores simulados y con el verificador del servidor probado contra tokens firmados de prueba); el servidor no comprueba `nonce` (el token se acepta por firma, emisor, audiencia y caducidad); «Eliminar cuenta» y desvincular proveedor no existen.
+
 ## F08 Me gusta y respuestas de voz
 - [x] `POST/DELETE /v1/posts/:id/like`: idempotente y seguro con dobles toques simultáneos (20 likes en paralelo cuentan 1); el contador solo cambia cuando el like se crea o se quita de verdad; solo sobre lo que se puede ver (privado, bloqueos y borrados → 404)
 - [x] `GET /v1/users/me/likes` (paginado, solo lo aún visible) y `viewer.liked` en el detalle y en los feeds

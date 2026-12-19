@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/network/api_client.dart';
 import 'auth_controller.dart';
 import 'auth_widgets.dart';
+import 'social_buttons.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -90,6 +91,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                   child: CircularProgressIndicator(strokeWidth: 2))
               : const Text('Entrar'),
         ),
+        SocialButtons(onError: (m) => setState(() => _error = m)),
         TextButton(
           onPressed: _busy ? null : () => context.go('/register'),
           child: const Text('Crear cuenta'),

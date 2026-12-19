@@ -58,6 +58,17 @@ class AuthRepositoryImpl implements AuthRepository {
       );
 
   @override
+  Future<AuthUser> socialLogin(String provider, String idToken,
+          {bool acceptTerms = false}) =>
+      _session(
+        _dio.post<Map<String, dynamic>>(
+          '/auth/$provider',
+          data: {'idToken': idToken, if (acceptTerms) 'acceptTerms': true},
+          options: publicOptions(),
+        ),
+      );
+
+  @override
   Future<AuthUser?> restore() async {
     if (await _storage.read() == null) return null;
     try {

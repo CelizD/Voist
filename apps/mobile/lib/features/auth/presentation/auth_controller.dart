@@ -1,6 +1,8 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../core/network/api_client.dart';
 import '../data/auth_repository_impl.dart';
+import '../data/social_sign_in.dart';
 import '../domain/auth.dart';
 
 /// Estado de sesión: `loading` al restaurar, `data(null)` sin sesión, `data(user)` con sesión.
@@ -33,6 +35,24 @@ class AuthController extends AsyncNotifier<AuthUser?> {
     final user = await _repo.register(
         email: email, username: username, password: password);
     state = AsyncData(user);
+  }
+
+  /// Entra con Google o Apple. Devuelve `false` si la persona canceló. Una cuenta nueva exige
+  /// aceptar los términos: se llama a [confirmTerms] y, si dice que no, tampoco entra.
+  Future<bool> socialLogin(SocialProvider provider,
+      {required Future<bool> Function() confirmTerms}) async {
+    final token = await ref.read(socialSignInProvider).idToken(provider);
+    if (token == null) return false;
+    try {
+      state = AsyncData(await _repo.socialLogin(provider.path, token));
+      return true;
+    } on ApiException catch (e) {
+      if (e.code != 'TERMS_REQUIRED') rethrow;
+      if (!await confirmTerms()) return false;
+      state = AsyncData(
+          await _repo.socialLogin(provider.path, token, acceptTerms: true));
+      return true;
+    }
   }
 
   Future<void> logout() async {

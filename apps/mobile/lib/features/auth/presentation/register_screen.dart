@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../core/network/api_client.dart';
 import 'auth_controller.dart';
 import 'auth_widgets.dart';
+import 'social_buttons.dart';
 
 final _usernameRe = RegExp(r'^[a-z0-9_]{3,20}$');
 final _emailRe = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
@@ -119,6 +120,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                   child: CircularProgressIndicator(strokeWidth: 2))
               : const Text('Crear cuenta'),
         ),
+        SocialButtons(onError: (m) => setState(() => _error = m)),
         TextButton(
           onPressed: _busy ? null : () => context.go('/login'),
           child: const Text('Ya tengo cuenta'),

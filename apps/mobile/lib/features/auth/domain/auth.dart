@@ -27,6 +27,11 @@ abstract class AuthRepository {
     required String password,
   });
 
+  /// Entra con el `id_token` de Google/Apple. Lanza [ApiException] con código `TERMS_REQUIRED`
+  /// si la cuenta es nueva y aún no se aceptaron los términos.
+  Future<AuthUser> socialLogin(String provider, String idToken,
+      {bool acceptTerms = false});
+
   /// Usuario de la sesión guardada, o `null` si no hay sesión válida.
   Future<AuthUser?> restore();
   Future<void> logout();

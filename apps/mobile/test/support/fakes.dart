@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:async';
 
+import 'package:voist/core/network/api_client.dart';
 import 'package:voist/features/auth/domain/auth.dart';
 import 'package:voist/features/feed/data/feed_repository.dart';
 import 'package:voist/features/posts/domain/post.dart';
@@ -37,6 +38,24 @@ class FakeAuthRepository implements AuthRepository {
     registers++;
     lastRegister = {'email': email, 'username': username, 'password': password};
     if (registerError != null) throw registerError!;
+    return ana;
+  }
+
+  Object? socialError;
+  bool needsTerms = false;
+  final socialCalls = <String>[];
+  bool? lastAcceptTerms;
+
+  @override
+  Future<AuthUser> socialLogin(String provider, String idToken,
+      {bool acceptTerms = false}) async {
+    socialCalls.add('$provider:$idToken');
+    lastAcceptTerms = acceptTerms;
+    if (socialError != null) throw socialError!;
+    if (needsTerms && !acceptTerms) {
+      throw const ApiException('TERMS_REQUIRED',
+          status: 400, code: 'TERMS_REQUIRED');
+    }
     return ana;
   }
 
