@@ -5,6 +5,7 @@ import 'package:voist/app/app.dart';
 import 'package:voist/core/network/api_client.dart';
 import 'package:voist/features/auth/data/auth_repository_impl.dart';
 import 'package:voist/features/auth/presentation/auth_controller.dart';
+import 'package:voist/features/feed/data/feed_repository.dart';
 import 'package:voist/features/posts/data/posts_repository_impl.dart';
 import 'package:voist/features/profile/data/profile_repository_impl.dart';
 
@@ -18,6 +19,7 @@ Future<ProviderContainer> pumpApp(
     authRepositoryProvider.overrideWithValue(auth),
     profileRepositoryProvider.overrideWithValue(profiles),
     postsRepositoryProvider.overrideWithValue(FakePostsRepository()),
+    feedRepositoryProvider.overrideWithValue(FakeFeedRepository()),
   ]);
   addTearDown(container.dispose);
   await tester.pumpWidget(
@@ -36,7 +38,7 @@ void main() {
 
   testWidgets('con sesión guardada entra directo a la app', (tester) async {
     await pumpApp(tester, FakeAuthRepository(restored: ana));
-    expect(find.text('Tu feed llegará pronto'), findsOneWidget);
+    expect(find.text('Siguiendo'), findsOneWidget);
     expect(find.text('Inicia sesión'), findsNothing);
   });
 
@@ -59,7 +61,7 @@ void main() {
     await tester.tap(find.byKey(const Key('login-submit')));
     await tester.pumpAndSettle();
     expect(repo.logins, 1);
-    expect(find.text('Tu feed llegará pronto'), findsOneWidget);
+    expect(find.text('Siguiendo'), findsOneWidget);
   });
 
   testWidgets('login fallido muestra el error del servidor y no entra',
@@ -99,7 +101,7 @@ void main() {
       'username': 'Ana_01',
       'password': 'secreto123'
     });
-    expect(find.text('Tu feed llegará pronto'), findsOneWidget);
+    expect(find.text('Siguiendo'), findsOneWidget);
   });
 
   testWidgets('el registro valida correo, usuario y contraseña',
@@ -123,7 +125,7 @@ void main() {
   testWidgets('si la sesión expira, la app vuelve al inicio de sesión',
       (tester) async {
     final container = await pumpApp(tester, FakeAuthRepository(restored: ana));
-    expect(find.text('Tu feed llegará pronto'), findsOneWidget);
+    expect(find.text('Siguiendo'), findsOneWidget);
     container.read(authControllerProvider.notifier).expire();
     await tester.pumpAndSettle();
     expect(find.text('Inicia sesión'), findsOneWidget);

@@ -73,5 +73,14 @@ Se publica un `AudioAsset` ya procesado: `POST /v1/posts`. El cliente nunca reci
 - [ ] Pendiente en el cliente: audio en segundo plano y controles de pantalla de bloqueo (`audio_service` + configuración nativa), cola/anterior-siguiente, modo manos libres con aviso hablado, pantalla de historial. Nada probado en un dispositivo real (HLS en ExoPlayer/AVPlayer, Bluetooth y llamadas solo están cubiertos a nivel de abstracción). Límite conocido: no se puede impedir la grabación externa del audio.
 - [ ] Los audios publicados antes de F06 no tienen fragmentos (OneListen responde 422 `NOT_STREAMABLE`); no hay datos en producción todavía.
 
+## F07 Feed e inicio
+- [x] `GET /v1/feed/following` (requiere sesión): lo más reciente de quien sigo (solo follows aceptados), sin lo propio, sin cuentas silenciadas y con la misma regla de visibilidad que todo lo demás (bloqueos, cuentas privadas, audiencias); paginación por cursor
+- [x] `GET /v1/feed/discover` («Para ti» / Explorar, también para anónimos): publicaciones de los últimos 14 días ordenadas por interacción con decaimiento por antigüedad (escucha 1, like 2, respuesta 3); filtro `?category=`; excluye lo propio, lo silenciado y los OneListen que ya no se pueden escuchar; el cursor fija el instante de cálculo para que la paginación no se reordene
+- [x] Cada elemento con sesión lleva `viewer: {listened, locked}` (sin claves de almacenamiento ni sesiones)
+- [x] Cliente: Inicio con pestañas Siguiendo / Para ti, Explorar con categorías, recarga por arrastre, paginación infinita sin repetidos, estados vacío/error/reintento, autor tocable, OneListen consumido bloqueado
+- [x] Pruebas: 4 unitarias de ranking/cursor, 9 e2e en PostgreSQL real (mutaciones comprobadas en silencio y consumidos) y 9 de Flutter (74 en total)
+- [ ] Limitaciones: el ranking es una heurística simple sobre 300 candidatos recientes (sin personalización por intereses ni tabla de tendencias); no hay feed en tiempo real ni indicador de «nuevos»; el feed no precarga audio (a propósito, por OneListen)
+- [ ] Nota: no pude releer las páginas de F07 del Plan Maestro (el PDF ya no está en el entorno); el diseño sigue lo ya documentado (silencio en el feed, sin precarga, visibilidad única). Conviene revisarlo contra el plan.
+
 ## Siguiente
-F07 Feed e inicio.
+F08 (interacción: likes, respuestas de voz) según el plan.

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../features/auth/presentation/auth_controller.dart';
 import '../features/auth/presentation/login_screen.dart';
 import '../features/auth/presentation/register_screen.dart';
+import '../features/feed/presentation/feed_screens.dart';
 import '../features/posts/presentation/publish_screen.dart';
 import '../features/profile/presentation/profile_screen.dart';
 import '../features/recorder/presentation/recorder_screen.dart';
@@ -55,8 +56,8 @@ final routerProvider = Provider<GoRouter>((ref) {
       StatefulShellRoute.indexedStack(
         builder: (context, state, shell) => AppShell(shell: shell),
         branches: [
-          _branch('/home', (_) => const _Placeholder('Tu feed llegará pronto')),
-          _branch('/explore', (_) => const _Placeholder('Explorar')),
+          _branch('/home', (_) => const HomeScreen()),
+          _branch('/explore', (_) => const ExploreScreen()),
           _branch('/record', (_) => const RecorderScreen()),
           _branch('/chats', (_) => const _Placeholder('Chats')),
           _branch('/profile', (_) => const ProfileScreen()),

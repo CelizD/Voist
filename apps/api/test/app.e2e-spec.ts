@@ -1,5 +1,6 @@
 import { INestApplication, ValidationPipe, VersioningType } from '@nestjs/common';
 import { Test } from '@nestjs/testing';
+import { JwtService } from '@nestjs/jwt';
 import { PrismaClient } from '@prisma/client';
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import request from 'supertest';
@@ -30,6 +31,12 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
     tokens[name] = res.body.accessToken;
     ids[name] = res.body.user.id;
     return res.body;
+  };
+  /** Alta directa en BD (sin pasar por el límite de 10 registros/min de la API). */
+  const seedUser = async (name: string) => {
+    const u = await db.user.create({ data: { email: `${name}@test.com`, username: name, termsAcceptedAt: new Date() } });
+    ids[name] = u.id;
+    tokens[name] = app.get(JwtService).sign({ sub: u.id, role: 'USER' });
   };
   const auth = (name: string) => ({ Authorization: `Bearer ${tokens[name]}` });
   const asset = (ownerId: string, over: Record<string, unknown> = {}) =>
@@ -297,7 +304,7 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       ).then(() => (Object.keys(over).length ? db.listenSession.update({ where: { id }, data: over }) : undefined));
 
     beforeAll(async () => {
-      for (const u of ['rita', 'lia', 'max']) await register(u);
+      for (const u of ['rita', 'lia', 'max']) await seedUser(u);
     });
 
     it('modo ilimitado: URL firmada de corta vida, sin sesión; el contador sube una vez por persona', async () => {
@@ -499,6 +506,135 @@ describe('Voist API (e2e, PostgreSQL real)', () => {
       const res = await play('lia', p.id).expect(422);
       expect(res.body.code).toBe('NOT_STREAMABLE');
       expect(await db.listenSession.count({ where: { postId: p.id } })).toBe(0);
+    });
+  });
+  describe('feed (F07)', () => {
+    let n = 0;
+    const mk = (authorKey: string, over: Record<string, unknown> = {}) =>
+      db.post.create({
+        data: {
+          authorId: ids[authorKey], title: `f${++n}`, audience: 'PUBLIC', status: 'READY', listenMode: 'UNLIMITED',
+          audioKey: `audio/${ids[authorKey]}/f${n}.m4a`, durationMs: 5000, segmentsMs: [4000, 1000], waveform: [1, 2], ...over,
+        } as any,
+      });
+    const hoursAgo = (h: number) => new Date(Date.now() - h * 3_600_000);
+    const titles = (res: { body: { items: { title: string }[] } }) => res.body.items.map((i) => i.title);
+    const following = (as: string, qs = '') => api().get(`/v1/feed/following${qs}`).set(auth(as));
+    const discover = (as: string | null, qs = '') => {
+      const r = api().get(`/v1/feed/discover${qs}`);
+      return as ? r.set(auth(as)) : r;
+    };
+    const P: Record<string, any> = {};
+
+    beforeAll(async () => {
+      // Publicaciones de las pruebas anteriores llenarían el "Para ti" global: se parte de cero.
+      await db.post.deleteMany();
+      for (const u of ['fran', 'gus', 'hana', 'ivo']) await seedUser(u);
+      await api().post('/v1/users/gus/follow').set(auth('fran')).expect(200);
+      await api().post('/v1/users/hana/follow').set(auth('fran')).expect(200);
+      P.g1 = await mk('gus', { createdAt: hoursAgo(5), title: 'g-viejo' });
+      P.h1 = await mk('hana', { createdAt: hoursAgo(3), title: 'h-medio' });
+      P.g2 = await mk('gus', { createdAt: hoursAgo(1), title: 'g-nuevo' });
+      P.gFollowers = await mk('gus', { createdAt: hoursAgo(2), title: 'g-seguidores', audience: 'FOLLOWERS' });
+      P.gPrivate = await mk('gus', { createdAt: hoursAgo(2), title: 'g-privado', audience: 'PRIVATE' });
+      P.i1 = await mk('ivo', { createdAt: hoursAgo(1), title: 'i-no-seguido' });
+      P.own = await mk('fran', { createdAt: hoursAgo(1), title: 'f-propio' });
+    });
+
+    it('siguiendo: requiere sesión; solo lo de quien sigo, de lo más nuevo a lo más viejo, sin lo propio ni lo no visible', async () => {
+      await api().get('/v1/feed/following').expect(401);
+      const res = await following('fran').expect(200);
+      expect(titles(res)).toEqual(['g-nuevo', 'g-seguidores', 'h-medio', 'g-viejo']);
+      expect(res.body.nextCursor).toBeNull();
+      expect(JSON.stringify(res.body)).not.toMatch(/audioKey|segmentsMs|assetId|audio\//);
+      expect((await following('ivo').expect(200)).body.items).toEqual([]); // no sigue a nadie
+    });
+
+    it('siguiendo: paginación por cursor sin repetir ni saltar', async () => {
+      const a = await following('fran', '?limit=3').expect(200);
+      expect(titles(a)).toEqual(['g-nuevo', 'g-seguidores', 'h-medio']);
+      expect(a.body.nextCursor).toBeTruthy();
+      const b = await following('fran', `?limit=3&cursor=${a.body.nextCursor}`).expect(200);
+      expect(titles(b)).toEqual(['g-viejo']);
+      expect(b.body.nextCursor).toBeNull();
+    });
+
+    it('silenciar oculta al autor del feed (y de "Para ti"); dejar de silenciar lo devuelve', async () => {
+      await api().post('/v1/users/gus/mute').set(auth('fran')).expect(204);
+      expect(titles(await following('fran'))).toEqual(['h-medio']);
+      expect(titles(await discover('fran')).some((t) => t.startsWith('g-'))).toBe(false);
+      await api().delete('/v1/users/gus/mute').set(auth('fran')).expect(204);
+      expect(titles(await following('fran')).length).toBe(4);
+    });
+
+    it('dejar de seguir o bloquear saca al autor del feed', async () => {
+      await api().post('/v1/users/ivo/follow').set(auth('fran')).expect(200);
+      expect(titles(await following('fran'))).toContain('i-no-seguido');
+      await api().post('/v1/users/ivo/block').set(auth('fran')).expect(204);
+      expect(titles(await following('fran'))).not.toContain('i-no-seguido');
+      await api().delete('/v1/users/ivo/block').set(auth('fran')).expect(204);
+      await api().delete('/v1/users/ivo/follow').set(auth('fran')).expect(204);
+      expect(titles(await following('fran'))).not.toContain('i-no-seguido');
+    });
+
+    it('para ti: anónimo ve solo lo público; con sesión no ve lo propio ni lo no visible', async () => {
+      const anon = await discover(null).expect(200);
+      expect(titles(anon)).toEqual(expect.arrayContaining(['g-nuevo', 'h-medio', 'i-no-seguido', 'f-propio']));
+      expect(titles(anon)).not.toContain('g-seguidores');
+      expect(titles(anon)).not.toContain('g-privado');
+      const mine = await discover('fran').expect(200);
+      expect(titles(mine)).not.toContain('f-propio');
+      expect(titles(mine)).not.toContain('g-privado');
+      expect(mine.body.items[0].viewer).toBeDefined();
+      expect(anon.body.items[0].viewer).toBeUndefined();
+    });
+
+    it('para ti: la interacción sube una publicación, la antigüedad la baja, y filtra por categoría', async () => {
+      await db.post.update({ where: { id: P.g1.id }, data: { playCount: 500, likeCount: 100, category: 'humor' } });
+      const res = await discover('ivo').expect(200);
+      const order = titles(res);
+      expect(order.indexOf('g-viejo')).toBeLessThan(order.indexOf('h-medio')); // 5 h con mucha interacción vs 3 h sin nada
+      const humor = await discover('ivo', '?category=humor').expect(200);
+      expect(titles(humor)).toEqual(['g-viejo']);
+      await discover('ivo', '?category=inventada').expect(400);
+    });
+
+    it('para ti: paginación estable (sin repetidos ni huecos) y cursor inválido = 400', async () => {
+      const all = titles(await discover('ivo', '?limit=50'));
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      for (let i = 0; i < 20; i++) {
+        const r: any = await discover('ivo', `?limit=2${cursor ? `&cursor=${cursor}` : ''}`).expect(200);
+        seen.push(...titles(r));
+        cursor = r.body.nextCursor;
+        if (!cursor) break;
+      }
+      expect(seen).toEqual(all);
+      expect(new Set(seen).size).toBe(seen.length);
+      await discover('ivo', '?cursor=basura').expect(400);
+    });
+
+    it('un OneListen ya consumido sale de "Para ti" pero en "Siguiendo" aparece marcado como bloqueado', async () => {
+      const one = await mk('gus', { createdAt: hoursAgo(0.5), title: 'g-una-vez', listenMode: 'ONE_LISTEN' });
+      expect(titles(await discover('fran'))).toContain('g-una-vez');
+      await db.listenSession.create({
+        data: { postId: one.id, userId: ids.fran, deviceId: 'device-xxxxxxxx', status: 'CONSUMED', consumedAt: new Date(), expiresAt: new Date(Date.now() + 1e6) },
+      });
+      await db.playHistory.create({ data: { userId: ids.fran, postId: one.id, completed: true } });
+      expect(titles(await discover('fran'))).not.toContain('g-una-vez');
+      const f = await following('fran').expect(200);
+      const item = f.body.items.find((i: any) => i.title === 'g-una-vez');
+      expect(item.viewer).toEqual({ listened: true, locked: true });
+      expect(f.body.items.find((i: any) => i.title === 'g-nuevo').viewer).toEqual({ listened: false, locked: false });
+    });
+
+    it('cuenta privada: sus publicaciones solo llegan a seguidores aceptados, no a solicitudes pendientes', async () => {
+      await api().patch('/v1/users/me').set(auth('hana')).send({ isPrivate: true }).expect(200);
+      await api().post('/v1/users/hana/follow').set(auth('ivo')).expect(200); // queda pendiente
+      expect(titles(await following('ivo'))).toEqual([]);
+      expect(titles(await discover('ivo'))).not.toContain('h-medio');
+      expect(titles(await discover(null))).not.toContain('h-medio');
+      expect(titles(await following('fran'))).toContain('h-medio'); // fran ya la seguía (aceptado)
     });
   });
 });

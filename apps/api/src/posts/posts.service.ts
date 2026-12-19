@@ -177,7 +177,7 @@ export class PostsService {
   }
 
   /** Vista pública: nunca incluye audioKey ni assetId (el audio se entrega con credenciales temporales, F06). */
-  private view(p: PostWithAuthor) {
+  view(p: PostWithAuthor) {
     return {
       id: p.id,
       author: p.author,

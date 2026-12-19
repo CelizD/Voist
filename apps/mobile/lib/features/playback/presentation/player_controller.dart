@@ -47,7 +47,11 @@ const speeds = [1.0, 1.25, 1.5, 2.0];
 ///   pausa/continuación sobre la misma sesión.
 class PlayerController extends StateNotifier<PlayerState> {
   PlayerController(this._post, this._repo, this._engineFactory, {this.onStart})
-      : super(const PlayerState());
+      : super(_post.locked
+            ? const PlayerState(
+                status: PlayerStatus.locked,
+                message: 'Ya escuchaste este audio')
+            : const PlayerState());
 
   final Post _post;
   final PlaybackRepository _repo;

@@ -14,6 +14,9 @@ class Post {
     required this.plays,
     required this.likes,
     required this.replies,
+    this.authorName,
+    this.listened = false,
+    this.locked = false,
   });
 
   factory Post.fromJson(Map<String, dynamic> j) {
@@ -35,6 +38,10 @@ class Post {
       plays: counts['plays'] as int? ?? 0,
       likes: counts['likes'] as int? ?? 0,
       replies: counts['replies'] as int? ?? 0,
+      authorName: (j['author'] as Map)['displayName'] as String?,
+      // Solo llega en los feeds: lo que la persona ya hizo con la publicación.
+      listened: ((j['viewer'] as Map?)?['listened'] as bool?) ?? false,
+      locked: ((j['viewer'] as Map?)?['locked'] as bool?) ?? false,
     );
   }
 
@@ -52,6 +59,14 @@ class Post {
   final int plays;
   final int likes;
   final int replies;
+  final String? authorName;
+  final bool listened;
+
+  /// OneListen que esta persona ya consumió o dejó caducar: se muestra bloqueado.
+  final bool locked;
+
+  String get authorLabel =>
+      (authorName?.isNotEmpty ?? false) ? authorName! : authorUsername;
 
   bool get oneListen => listenMode == 'ONE_LISTEN';
   Duration get duration => Duration(milliseconds: durationMs);

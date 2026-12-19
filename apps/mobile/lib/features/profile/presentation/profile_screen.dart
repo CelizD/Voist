@@ -1,4 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/network/api_client.dart';
@@ -334,9 +335,12 @@ class _Posts extends ConsumerWidget {
 }
 
 class PostTile extends StatelessWidget {
-  const PostTile({super.key, required this.post});
+  const PostTile({super.key, required this.post, this.showAuthor = false});
 
   final Post post;
+
+  /// En los feeds se muestra quién publicó (toca para abrir su perfil).
+  final bool showAuthor;
 
   @override
   Widget build(BuildContext context) {
@@ -347,6 +351,18 @@ class PostTile extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            if (showAuthor)
+              InkWell(
+                key: Key('author-${post.id}'),
+                onTap: () => context.push('/u/${post.authorUsername}'),
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Text(
+                    '${post.authorLabel} · @${post.authorUsername}',
+                    style: theme.textTheme.labelLarge,
+                  ),
+                ),
+              ),
             Row(
               children: [
                 if (post.pinned)

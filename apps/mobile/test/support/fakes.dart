@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:voist/features/auth/domain/auth.dart';
+import 'package:voist/features/feed/data/feed_repository.dart';
 import 'package:voist/features/posts/domain/post.dart';
 import 'package:voist/features/profile/domain/profile.dart';
 import 'package:voist/features/recorder/data/recorder_service.dart';
@@ -211,4 +212,23 @@ class FakeRecorder implements RecorderService {
 
   @override
   Future<void> dispose() async {}
+}
+
+/// Feed falso: cada tipo/categoría tiene sus páginas (`items`, `nextCursor`).
+class FakeFeedRepository implements FeedRepository {
+  final Map<String, List<Map<String, dynamic>>> pages = {};
+  final List<String> calls = [];
+  Object? error;
+  Object? moreError;
+
+  @override
+  Future<PostPage> page(FeedKind kind,
+      {String? cursor, String? category}) async {
+    calls.add('${kind.name}:${category ?? '-'}:${cursor ?? '-'}');
+    if (cursor != null && moreError != null) throw moreError!;
+    if (error != null && cursor == null) throw error!;
+    final list = pages['${kind.name}:${category ?? '-'}'] ?? const [];
+    if (list.isEmpty) return const PostPage([], null);
+    return PostPage.fromJson(list[cursor == null ? 0 : int.parse(cursor)]);
+  }
 }
