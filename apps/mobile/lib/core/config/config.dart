@@ -1,9 +1,47 @@
-/// URL base de la API. En el emulador de Android `10.0.2.2` apunta al equipo anfitrión.
-/// Se cambia con `--dart-define=API_BASE_URL=https://api.tu-dominio.com/v1`.
-const String apiBaseUrl = String.fromEnvironment(
-  'API_BASE_URL',
-  defaultValue: 'http://10.0.2.2:3000/v1',
-);
+/// Entorno de ejecución (F00.05): `--dart-define=APP_ENV=dev|staging|prod` (por defecto `dev`).
+/// Los archivos `env/*.json` los fijan juntos con `--dart-define-from-file=env/dev.json`.
+enum AppEnv {
+  dev,
+  staging,
+  prod;
+
+  static AppEnv parse(String? v) => switch (v) {
+        'prod' || 'production' => prod,
+        'staging' || 'test' => staging,
+        _ => dev,
+      };
+
+  /// Etiqueta de la cinta que se pinta en la esquina (nada en producción).
+  String? get ribbon => switch (this) {
+        dev => 'DEV',
+        staging => 'TEST',
+        prod => null,
+      };
+}
+
+final AppEnv appEnv = AppEnv.parse(const String.fromEnvironment('APP_ENV'));
+
+const String _devApiUrl = 'http://10.0.2.2:3000/v1';
+
+/// URL base de la API de un entorno. `API_BASE_URL` manda; en dev hay un valor por defecto
+/// (en el emulador de Android `10.0.2.2` es el equipo anfitrión). En staging y prod es obligatoria
+/// y debe ser https: así un build de producción nunca apunta por error a un servidor local.
+String resolveApiBaseUrl(AppEnv env, String override) {
+  final url = override.trim();
+  if (url.isEmpty) {
+    if (env == AppEnv.dev) return _devApiUrl;
+    throw StateError('Falta API_BASE_URL para el entorno ${env.name}. '
+        'Usa --dart-define-from-file=env/${env.name}.json');
+  }
+  if (env != AppEnv.dev && !url.startsWith('https://')) {
+    throw StateError('API_BASE_URL debe ser https en ${env.name}: $url');
+  }
+  return url.endsWith('/') ? url.substring(0, url.length - 1) : url;
+}
+
+/// URL base de la API (ver [resolveApiBaseUrl]). Falla al arrancar si el entorno está mal configurado.
+final String apiBaseUrl =
+    resolveApiBaseUrl(appEnv, const String.fromEnvironment('API_BASE_URL'));
 
 /// Límite de grabación de una publicación (Plan Maestro, pág. 49). El servidor lo vuelve a validar.
 const Duration maxRecording = Duration(minutes: 5);

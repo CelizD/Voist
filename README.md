@@ -22,7 +22,7 @@ npx prisma migrate dev && npm run start:dev
 ## App móvil
 Requiere Flutter estable.
 ```bash
-cd apps/mobile && flutter pub get && flutter run
+cd apps/mobile && flutter pub get && flutter run --flavor dev --dart-define-from-file=env/dev.json   # entornos: env/*.json
 ```
 
 ## Estado

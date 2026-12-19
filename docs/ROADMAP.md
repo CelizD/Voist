@@ -5,7 +5,11 @@
 - [x] F00.02 App móvil: Flutter + Riverpod + GoRouter (esqueleto)
 - [x] F00.03 Backend NestJS modular
 - [x] F00.04 PostgreSQL + Prisma (esquema inicial)
-- [ ] F00.05 Entornos dev/test/prod (flavors)
+- [x] F00.05 Entornos dev/test/prod (flavors) — parcial: Android y Dart; **iOS pendiente**
+  - Dart: `APP_ENV` (`dev|staging|prod`) + `API_BASE_URL`, con `--dart-define-from-file=env/<entorno>.json`; en staging/prod la URL es obligatoria y https (arranque falla si no), cinta DEV/TEST (nada en prod). Pruebas en `test/env_test.dart`
+  - Android: `productFlavors` dev/staging/prod (`app.voist.voist.dev|.staging|` sin sufijo en prod, nombre «voist dev»/«voist test»/«voist»): `flutter run --flavor dev --dart-define-from-file=env/dev.json`. **No pude compilarlo** (sin Android SDK): hay que probar `flutter build apk --flavor dev` una vez. Cada applicationId necesita sus propias huellas SHA-1/IDs de cliente de Google
+  - Las URL de `env/staging.json` y `env/prod.json` (`api-staging.voist.app`, `api.voist.app`) son **marcadores**: cámbialas por las reales
+  - Pendiente: iOS (esquemas y configuraciones de Xcode con `.xcconfig`, Bundle ID por entorno), firma de release real
 - [x] F00.06 CI (api + mobile)
 - [ ] F00.07 Observabilidad (OpenTelemetry + Sentry)
 - [x] F00.08 Docker: postgres, redis, minio

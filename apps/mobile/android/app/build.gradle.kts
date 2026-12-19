@@ -29,6 +29,29 @@ android {
         versionName = flutter.versionName
     }
 
+    // F00.05: tres entornos instalables a la vez (distinto applicationId y nombre).
+    //   flutter run --flavor dev     --dart-define-from-file=env/dev.json
+    //   flutter build apk --flavor prod --dart-define-from-file=env/prod.json
+    flavorDimensions += "env"
+    productFlavors {
+        create("dev") {
+            dimension = "env"
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+            resValue("string", "app_name", "voist dev")
+        }
+        create("staging") {
+            dimension = "env"
+            applicationIdSuffix = ".staging"
+            versionNameSuffix = "-staging"
+            resValue("string", "app_name", "voist test")
+        }
+        create("prod") {
+            dimension = "env"
+            resValue("string", "app_name", "voist")
+        }
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
